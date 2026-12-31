@@ -6,12 +6,11 @@
 #include <ps5/mdbg.h>
 #include <string.h>
 
-/* GTA VI PPSA38500 01.002.001 static runtime addresses (eboot base 0x400000, no ASLR).
- * Verified live on FW 13.60 via read-only mdbg_copyout(). */
+/* GTA VI PPSA38500 01.002.001 static runtime addresses (eboot base 0x400000, no ASLR). */
 #define GTA6_LOCAL_PED_PTR   0x0e0dbcb0ull
-#define GTA6_ECS_MULT_ADDR   0x0e0ece4cull /* u32 stride multiplier for ped->vehicle ECS component */
-#define GTA6_ECS_IDXTBL_ADDR 0x0e0ece58ull /* u16* index lookup table */
-#define GTA6_ECS_HDR_ADDR    0x0e0ece68ull /* component storage header (+0x470 base, +0x478 stride) */
+#define GTA6_ECS_MULT_ADDR   0x0e0ece4cull
+#define GTA6_ECS_IDXTBL_ADDR 0x0e0ece58ull
+#define GTA6_ECS_HDR_ADDR    0x0e0ece68ull
 #define GTA6_ECS_COMP_ID     71u
 #define GTA6_PED_TYPE_MASK   0x003e0000u
 #define GTA6_PED_TYPE_VAL    0x00060000u
@@ -37,10 +36,54 @@ void gta6_tel_init(gta6_tel_ctx_t *ctx)
 
 void gta6_tel_reset_kinematics(gta6_tel_ctx_t *ctx)
 {
-    ctx->have_prev = 0;
-    ctx->have_vel = 0;
-    ctx->vx = ctx->vy = ctx->vz = 0.0f;
+    ctx->pos_n = 0;
+    ctx->pos_head = 0;
+    ctx->vel_n = 0;
+    ctx->vel_head = 0;
+    ctx->have_pos = 0;
+    ctx->sm_vx = ctx->sm_vy = ctx->sm_vz = 0.0f;
+    ctx->sm_afwd = ctx->sm_alat = ctx->sm_aup = 0.0f;
+    ctx->sm_yaw_rate = 0.0f;
     ctx->stall_ticks = 0;
+}
+
+/* Find the oldest sample in a ring buffer whose age is closest to target_us (at least min_us old). */
+static const gta6_pos_pt_t *find_pos_ref(const gta6_tel_ctx_t *ctx, uint64_t now_us, uint64_t min_us, uint64_t max_us)
+{
+    const gta6_pos_pt_t *best = NULL;
+    for (int i = 1; i < ctx->pos_n; i++) {
+        int idx = (ctx->pos_head - 1 - i + GTA6_HIST_N) % GTA6_HIST_N;
+        const gta6_pos_pt_t *pt = &ctx->pos_h[idx];
+        if (now_us <= pt->t_us)
+            continue;
+        const uint64_t age = now_us - pt->t_us;
+        if (age > max_us)
+            break;
+        if (age >= min_us) {
+            best = pt;
+            break;
+        }
+    }
+    return best;
+}
+
+static const gta6_vel_pt_t *find_vel_ref(const gta6_tel_ctx_t *ctx, uint64_t now_us, uint64_t min_us, uint64_t max_us)
+{
+    const gta6_vel_pt_t *best = NULL;
+    for (int i = 1; i < ctx->vel_n; i++) {
+        int idx = (ctx->vel_head - 1 - i + GTA6_HIST_N) % GTA6_HIST_N;
+        const gta6_vel_pt_t *pt = &ctx->vel_h[idx];
+        if (now_us <= pt->t_us)
+            continue;
+        const uint64_t age = now_us - pt->t_us;
+        if (age > max_us)
+            break;
+        if (age >= min_us) {
+            best = pt;
+            break;
+        }
+    }
+    return best;
 }
 
 int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sample_t *out)
@@ -130,7 +173,7 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
         (void)rd_mem(game_pid, mh + 0x68, &out->model_hash, 4);
     out->mode = gta6_classify_model(out->model_hash, &out->gta_class);
 
-    /* World position & orthonormal basis (right=+0x40, forward=+0x50, up=+0x60, pos=+0x70, sector=+0x7c) */
+    /* Right-handed world basis: right=+0x40, forward=+0x50, up=+0x60, pos=+0x70, sector=+0x7c */
     float m[16];
     memcpy(m, ve + 0x40, sizeof(m));
     int16_t sx = 0, sy = 0;
@@ -149,64 +192,90 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
         gta6_tel_reset_kinematics(ctx);
     }
 
-    if (ctx->have_prev) {
-        const float dt = (float)(now_us - ctx->prev_us) * 1e-6f;
-        const float dx = px - ctx->px;
-        const float dy = py - ctx->py;
-        const float dz = pz - ctx->pz;
+    if (ctx->have_pos) {
+        const float dx = px - ctx->last_px;
+        const float dy = py - ctx->last_py;
+        const float dz = pz - ctx->last_pz;
         const float d2 = dx * dx + dy * dy + dz * dz;
 
-        if (dt <= 0.002f || dt > 0.25f || d2 > 225.0f) {
-            /* Teleport, cutscene, or stale sample: reset cleanly to avoid FFB spike */
+        if (d2 > 225.0f) {
+            /* Teleport / cutscene (>15 m in a single tick) */
             gta6_tel_reset_kinematics(ctx);
-        } else if (d2 < 1e-10f) {
-            /* Same frame (e.g. game at 45 FPS polled at 60 Hz) or paused */
+        } else if (d2 < 1e-8f) {
+            /* Game frame hasn't stepped yet (45 FPS vs 50 Hz) or vehicle is paused/stopped */
             if (++ctx->stall_ticks >= 5) {
-                ctx->vx *= 0.5f;
-                ctx->vy *= 0.5f;
-                ctx->vz *= 0.5f;
+                ctx->sm_vx *= 0.65f;
+                ctx->sm_vy *= 0.65f;
+                ctx->sm_vz *= 0.65f;
+                ctx->sm_afwd *= 0.60f;
+                ctx->sm_alat *= 0.60f;
+                ctx->sm_aup *= 0.60f;
+                ctx->sm_yaw_rate *= 0.60f;
             }
-            out->speed_mps = ctx->vx * fx + ctx->vy * fy + ctx->vz * fz;
-            out->lat_vel = ctx->vx * rx + ctx->vy * ry + ctx->vz * rz;
+            out->speed_mps = ctx->sm_vx * fx + ctx->sm_vy * fy + ctx->sm_vz * fz;
+            out->lat_vel = ctx->sm_vx * rx + ctx->sm_vy * ry + ctx->sm_vz * rz;
+            out->a_fwd = ctx->sm_afwd;
+            out->a_lat = ctx->sm_alat;
+            out->a_up = ctx->sm_aup;
+            out->yaw_rate = ctx->sm_yaw_rate;
             return 1;
-        } else {
-            ctx->stall_ticks = 0;
-            const float ivx = dx / dt;
-            const float ivy = dy / dt;
-            const float ivz = dz / dt;
-
-            if (ctx->have_vel) {
-                const float ax = (ivx - ctx->vx) / dt;
-                const float ay = (ivy - ctx->vy) / dt;
-                const float az = (ivz - ctx->vz) / dt;
-                out->a_fwd = ax * fx + ay * fy + az * fz;
-                out->a_lat = ax * rx + ay * ry + az * rz;
-                out->a_up = ax * ux + ay * uy + az * uz;
-                /* Exponential velocity smoothing to damp frame-pacing variance */
-                ctx->vx += (ivx - ctx->vx) * 0.45f;
-                ctx->vy += (ivy - ctx->vy) * 0.45f;
-                ctx->vz += (ivz - ctx->vz) * 0.45f;
-            } else {
-                ctx->vx = ivx;
-                ctx->vy = ivy;
-                ctx->vz = ivz;
-                ctx->have_vel = 1;
-            }
-
-            float dyaw = yaw - ctx->prev_yaw;
-            while (dyaw > 3.14159265f) dyaw -= 6.2831853f;
-            while (dyaw < -3.14159265f) dyaw += 6.2831853f;
-            out->yaw_rate = dyaw / dt;
-            out->speed_mps = ctx->vx * fx + ctx->vy * fy + ctx->vz * fz;
-            out->lat_vel = ctx->vx * rx + ctx->vy * ry + ctx->vz * rz;
         }
     }
 
-    ctx->px = px;
-    ctx->py = py;
-    ctx->pz = pz;
-    ctx->prev_yaw = yaw;
-    ctx->prev_us = now_us;
-    ctx->have_prev = 1;
+    /* Record genuine updated game-frame position into sliding ring buffer */
+    ctx->stall_ticks = 0;
+    ctx->last_px = px;
+    ctx->last_py = py;
+    ctx->last_pz = pz;
+    ctx->have_pos = 1;
+
+    ctx->pos_h[ctx->pos_head] = (gta6_pos_pt_t){now_us, px, py, pz, yaw};
+    ctx->pos_head = (ctx->pos_head + 1) % GTA6_HIST_N;
+    if (ctx->pos_n < GTA6_HIST_N)
+        ctx->pos_n++;
+
+    /* Estimate velocity over a 100..260 ms baseline (eliminates 45 FPS vs 50 Hz phase aliasing!) */
+    const gta6_pos_pt_t *pref = find_pos_ref(ctx, now_us, 100000u, 300000u);
+    if (pref) {
+        const float dt = (float)(now_us - pref->t_us) * 1e-6f;
+        const float vx = (px - pref->x) / dt;
+        const float vy = (py - pref->y) / dt;
+        const float vz = (pz - pref->z) / dt;
+        ctx->sm_vx += (vx - ctx->sm_vx) * 0.35f;
+        ctx->sm_vy += (vy - ctx->sm_vy) * 0.35f;
+        ctx->sm_vz += (vz - ctx->sm_vz) * 0.35f;
+
+        float dyaw = yaw - pref->yaw;
+        while (dyaw > 3.14159265f) dyaw -= 6.2831853f;
+        while (dyaw < -3.14159265f) dyaw += 6.2831853f;
+        ctx->sm_yaw_rate += ((dyaw / dt) - ctx->sm_yaw_rate) * 0.30f;
+
+        ctx->vel_h[ctx->vel_head] = (gta6_vel_pt_t){now_us, ctx->sm_vx, ctx->sm_vy, ctx->sm_vz};
+        ctx->vel_head = (ctx->vel_head + 1) % GTA6_HIST_N;
+        if (ctx->vel_n < GTA6_HIST_N)
+            ctx->vel_n++;
+
+        /* Estimate true physical acceleration over a 120..300 ms baseline */
+        const gta6_vel_pt_t *vref = find_vel_ref(ctx, now_us, 120000u, 350000u);
+        if (vref) {
+            const float adt = (float)(now_us - vref->t_us) * 1e-6f;
+            const float ax = (ctx->sm_vx - vref->vx) / adt;
+            const float ay = (ctx->sm_vy - vref->vy) / adt;
+            const float az = (ctx->sm_vz - vref->vz) / adt;
+            const float af = ax * fx + ay * fy + az * fz;
+            const float al = ax * rx + ay * ry + az * rz;
+            const float au = ax * ux + ay * uy + az * uz;
+            ctx->sm_afwd += (af - ctx->sm_afwd) * 0.35f;
+            ctx->sm_alat += (al - ctx->sm_alat) * 0.35f;
+            ctx->sm_aup += (au - ctx->sm_aup) * 0.35f;
+        }
+    }
+
+    out->speed_mps = ctx->sm_vx * fx + ctx->sm_vy * fy + ctx->sm_vz * fz;
+    out->lat_vel = ctx->sm_vx * rx + ctx->sm_vy * ry + ctx->sm_vz * rz;
+    out->a_fwd = ctx->sm_afwd;
+    out->a_lat = ctx->sm_alat;
+    out->a_up = ctx->sm_aup;
+    out->yaw_rate = ctx->sm_yaw_rate;
     return 1;
 }

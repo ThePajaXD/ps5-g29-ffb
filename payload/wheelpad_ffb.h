@@ -25,7 +25,7 @@ typedef struct {
     int foot_yield;   /* 1 = yield to DualSense & mute FFB when on foot in GTA VI */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){45, 25, 65, 1, 1, 0, 1, 0, 1})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){45, 32, 60, 1, 1, 0, 1, 0, 1})
 
 typedef struct {
     const char *name;
@@ -53,11 +53,15 @@ typedef struct {
 } gta6_sample_t;
 
 typedef struct {
-    float impact_amp;    /* decaying crash kick (-1..+1) */
-    float bump_amp;      /* decaying road/wave/landing vibration (0..1) */
+    float impact_amp;    /* smooth half-sine crash thud amplitude (-1..+1) */
+    float impact_t;      /* elapsed time in current crash thud (s) */
+    float impact_cd;     /* cooldown before next crash thud (s) */
+    float bump_amp;      /* decaying road/wave/landing suspension roll (0..1) */
     float bump_phase;    /* oscillation phase (rad) */
-    float filt_lat;      /* low-pass filtered lateral torque (-1..+1) */
-    int flash_ticks;     /* LED impact flash countdown */
+    float filt_lat;      /* low-pass filtered lateral self-aligning torque (-1..+1) */
+    float slew_force;    /* slew-rate-limited output force (-1..+1) to prevent G29 gear rattle */
+    float filt_rpm;      /* smoothed 0..1 tachometer level for flicker-free shift LEDs */
+    int led_lit;         /* hysteresis-stabilized 0..5 LED count */
 } ffb_synth_t;
 
 typedef struct {

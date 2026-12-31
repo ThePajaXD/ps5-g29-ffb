@@ -54,7 +54,7 @@ static void test_conf_parser(void)
     assert(c.invert_ffb == 1);
 
     ffb_conf_parse(DEFAULT_FFB_CONF_TEXT, &c);
-    assert(c.spring == 45 && c.damper == 25 && c.gain == 65 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
+    assert(c.spring == 45 && c.damper == 32 && c.gain == 60 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
     printf("PASS test_conf_parser\n");
 }
 
@@ -104,36 +104,37 @@ static void test_ffb_synth(void)
     assert(o.spring_pct > 0 && o.spring_pct <= 20);
     c.foot_yield = 1;
 
-    /* High-speed cornering -> firmer spring + directional torque */
+    /* High-speed right cornering -> firmer spring + LEFTWARD opposing Self-Aligning Torque (< 0x80) */
     tel.in_vehicle = 1;
     tel.mode = VEH_MODE_CAR;
     tel.speed_mps = 32.0f;
     tel.a_lat = 10.0f;
     tel.lat_vel = 4.0f;
-    for (int i = 0; i < 10; i++)
+    for (int i = 0; i < 15; i++)
         ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 50000, 40000, 0.02f, &o);
     assert(o.spring_pct >= 50);
     assert(o.const_active == 1);
-    assert(o.const_force > 0x88);
+    assert(o.const_force < 0x78); /* opposes right turn! */
     assert(o.led_mask > 0);
     uint8_t normal_force = o.const_force;
 
-    /* Inverted FFB flips sign around 0x80 */
+    /* Inverted FFB flips sign around 0x80 (converges smoothly via slew limiter) */
     c.invert_ffb = 1;
-    ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 50000, 40000, 0.02f, &o);
-    assert(o.const_force < 0x78);
-    assert(abs((o.const_force - 128) + (normal_force - 128)) <= 4);
+    for (int i = 0; i < 15; i++)
+        ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 50000, 40000, 0.02f, &o);
+    assert(o.const_force > 0x88);
+    assert(abs((o.const_force - 128) + (normal_force - 128)) <= 6);
     c.invert_ffb = 0;
 
-    /* Hard crash impact -> strong jolt capped at <=82% peak, LEDs flash */
+    /* Hard crash impact -> smooth half-sine thump capped strictly at <=68% peak */
     tel.a_fwd = -40.0f;
     tel.a_lat = 20.0f;
-    ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 0, 32768, 0.02f, &o);
+    for (int i = 0; i < 5; i++)
+        ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 0, 32768, 0.02f, &o);
     assert(o.const_active == 1);
-    assert(o.const_force <= 233 && o.const_force >= 23); /* <= 82% safety cap */
-    assert(o.led_mask == 0x1f || o.led_mask == 0x00);
+    assert(o.const_force <= 216 && o.const_force >= 40);
 
-    /* Jet Ski wave jolt */
+    /* Jet Ski wave roll -> smooth low-amplitude suspension/wave feel */
     ffb_synth_reset(&s);
     memset(&tel, 0, sizeof(tel));
     tel.valid = 1;
@@ -141,7 +142,8 @@ static void test_ffb_synth(void)
     tel.mode = VEH_MODE_WATER;
     tel.speed_mps = 18.0f;
     tel.a_up = 14.0f;
-    ffb_synth_step(&s, &c, VEH_MODE_WATER, 160, &tel, 40000, 32768, 0.02f, &o);
+    for (int i = 0; i < 3; i++)
+        ffb_synth_step(&s, &c, VEH_MODE_WATER, 160, &tel, 40000, 32768, 0.02f, &o);
     assert(o.range_deg == 160);
     assert(o.const_active == 1 && o.const_force != 0x80);
     printf("PASS test_ffb_synth\n");

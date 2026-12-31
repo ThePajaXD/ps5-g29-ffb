@@ -2,6 +2,20 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.2.0] - 2026-12-31
+
+### Fixed & Improved (Silky Realistic FFB Overhaul)
+- **Eliminated G29 knocking ("golpeteos") caused by 45 FPS vs 50 Hz position aliasing:**
+  - Replaced single-tick finite differences in `gta6_telemetry.c` with a 16-sample sliding-window estimator (100–260 ms velocity baseline, 120–300 ms acceleration baseline) over genuine changed game frames — completely eliminating false `±200 m/s²` crash spikes during smooth driving.
+- **Fixed Self-Aligning Torque (SAT) direction:**
+  - Corrected lateral torque sign for Logitech G29 (`hid-lg4ff` convention) so turning right produces smooth leftward opposing resistance and natural counter-steer into drifts instead of pulling into the turn.
+- **Helical-gear-safe slew-rate limiter & smooth half-sine crash thud:**
+  - Added per-tick slew-rate limiting on Slot 0 (`const_force`) plus stronger default hydraulic damper (`32%`) so the G29 helical gears stay silky and quiet, with real collisions felt as a clean 180 ms half-sine thump and bumps/waves as a soft 13 Hz roll.
+- **Flicker-free simulated 6-speed tachometer LEDs:**
+  - Removed erratic impact LED flashing; added low-pass smoothing + Schmitt-trigger hysteresis across realistic 6-gear shift bands (cars/SUVs/bikes) and continuous drive curve (boats/aircraft).
+- **Fixed `foot_yield` HID silence:**
+  - Stops calling `vpad_send()` while on foot in GTA VI (after one neutral frame) so DualSense sticks are never overwritten under PS5 Assist Controller.
+
 ## [0.1.1] - 2026-12-31
 
 ### Added

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* 100% read-only GTA VI (PPSA38500 01.002.001) telemetry reader using mdbg_copyout().
- * Never writes a single byte into game memory and requires no ps5debug daemon. */
+ * Uses a sliding-window velocity & acceleration estimator over true changed game frames
+ * so 45 FPS game pacing vs 50 Hz polling never produces aliasing spikes. */
 #pragma once
 
 #include <stdint.h>
@@ -12,15 +13,33 @@
 extern "C" {
 #endif
 
+#define GTA6_HIST_N 16
+
+typedef struct {
+    uint64_t t_us;
+    float x, y, z;
+    float yaw;
+} gta6_pos_pt_t;
+
+typedef struct {
+    uint64_t t_us;
+    float vx, vy, vz;
+} gta6_vel_pt_t;
+
 typedef struct {
     pid_t pid;
     uint64_t last_veh;
-    int have_prev;
-    uint64_t prev_us;
-    float px, py, pz;
-    float vx, vy, vz;
-    float prev_yaw;
-    int have_vel;
+    gta6_pos_pt_t pos_h[GTA6_HIST_N];
+    int pos_n;
+    int pos_head;
+    gta6_vel_pt_t vel_h[GTA6_HIST_N];
+    int vel_n;
+    int vel_head;
+    float last_px, last_py, last_pz;
+    int have_pos;
+    float sm_vx, sm_vy, sm_vz;
+    float sm_afwd, sm_alat, sm_aup;
+    float sm_yaw_rate;
     int stall_ticks;
 } gta6_tel_ctx_t;
 

@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.1.1"
+#define FFB_VERSION "0.2.0"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -1431,12 +1431,13 @@ static int run(void)
                 timing_log(&tm, now, use_poll, conf.send_hz);
                 if (g_wheel_pid == G29_PID_PS3) {
                     const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: mode=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h range=%d spring=%d%% damper=%d%% tx=%u\n",
+                    probe_log("ffb: mode=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
                               vp->name, manual_mode < 0 ? "auto" : "manual",
                               foot_yielding ? ",yield" : "",
                               tel.valid ? (tel.in_vehicle ? "veh" : "foot") : "off",
-                              tel.model_hash, tel.speed_mps * 3.6f, ffb_out.range_deg, ffb_out.spring_pct,
-                              ffb_out.damper_pct, g_ffb_tx_ok);
+                              tel.model_hash, tel.speed_mps * 3.6f, tel.a_fwd, tel.a_lat, tel.a_up,
+                              ffb_out.range_deg, ffb_out.spring_pct, ffb_out.damper_pct,
+                              ffb_out.const_force, g_ffb_tx_ok);
                 }
             }
         }
