@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.2.2"
+#define FFB_VERSION "0.2.3"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"

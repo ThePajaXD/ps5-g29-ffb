@@ -19,11 +19,11 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "# Save this file and changes apply within a second.\n"
     "# Create /data/wheelprobe/ffb_off to stay in PS4 mode (0xc260).\n"
     "\n"
-    "# Subtle autocenter spring baseline (keep moderate so real SAT/understeer shines): 0..100\n"
-    "spring = 35\n"
+    "# Real-car caster self-centering spring strength: 0..100 (default 55)\n"
+    "spring = 55\n"
     "\n"
-    "# Hydraulic steering damper (heavy when parked, lighter & crisper at speed): 0..100\n"
-    "damper = 28\n"
+    "# Hydraulic steering damper (heavy parked tire scrub -> light at speed for smooth unwind): 0..100\n"
+    "damper = 24\n"
     "\n"
     "# Dynamic 6-DOF Force Feedback gain (SAT, understeer, suspension road feel, crashes): 0..100\n"
     "gain = 72\n"
@@ -49,14 +49,15 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
     "road = 65\n";
 
-/* Keep spring_lo..spring_hi subtle so Slot 0 SAT + understeer + suspension feel come through clearly! */
+/* Real-car caster profiles: low spring_lo when parked (real tires don't snap back at 0 km/h),
+ * strong brisk spring_hi when rolling so releasing the wheel after a corner glides smoothly to 0 deg! */
 static const veh_profile_t VEH_PROFILES[VEH_MODE_COUNT] = {
-    /* VEH_MODE_FOOT  */ {"On Foot",        180, 12, 16, 10, 0.00f, 0.00f, 0},
-    /* VEH_MODE_CAR   */ {"Car",            240, 14, 34, 28, 1.05f, 1.00f, 0},
-    /* VEH_MODE_HEAVY */ {"Heavy / SUV",    360, 20, 42, 38, 1.10f, 1.10f, 0},
-    /* VEH_MODE_BIKE  */ {"Motorcycle",     140, 14, 32, 20, 0.85f, 1.00f, 1},
-    /* VEH_MODE_WATER */ {"Boat / JetSki",  160, 16, 36, 26, 1.00f, 1.40f, 1},
-    /* VEH_MODE_AIR   */ {"Aircraft",       180, 28, 38, 26, 0.75f, 0.70f, 2},
+    /* VEH_MODE_FOOT  */ {"On Foot",        180,  8, 14, 10, 0.00f, 0.00f, 0},
+    /* VEH_MODE_CAR   */ {"Car",            240, 10, 72, 24, 1.05f, 1.00f, 0},
+    /* VEH_MODE_HEAVY */ {"Heavy / SUV",    360, 12, 78, 32, 1.10f, 1.10f, 0},
+    /* VEH_MODE_BIKE  */ {"Motorcycle",     140, 10, 62, 18, 0.85f, 1.00f, 1},
+    /* VEH_MODE_WATER */ {"Boat / JetSki",  160, 14, 58, 22, 1.00f, 1.40f, 1},
+    /* VEH_MODE_AIR   */ {"Aircraft",       180, 38, 48, 22, 0.75f, 0.70f, 2},
 };
 
 static int clamp_i(int v, int lo, int hi)
@@ -202,28 +203,38 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
     const float steer_norm = clamp_f(((float)steer_u16 - 32768.0f) / (out->range_deg * 0.5f * (65536.0f / 900.0f)),
                                      -1.0f, 1.0f);
 
-    /* 4. Subtle speed-sensitive autocenter spring (keeps center crisp without masking SAT) */
+    /* 4. Real-car caster self-centering spring:
+     * - Stopped (0 km/h): very light (8-12%) — real cars don't snap back when parked!
+     * - Forward rolling (5 -> 90+ km/h): sqrt curve builds brisk caster return quickly (45-72%)
+     *   so releasing the wheel after turning out of an intersection unwinds smoothly right back to 0 deg!
+     * - Reversing (< -1 m/s): real caster relaxes in reverse (~18%). */
+    const float caster_t = (have_tel && tel->speed_mps > 0.5f) ? sqrtf(clamp_f(tel->speed_mps / 28.0f, 0.0f, 1.0f)) : 0.0f;
     if (conf->spring == 0) {
         out->spring_pct = 0;
     } else if (have_tel) {
-        const float base_sp = (float)vp->spring_lo + ((float)(vp->spring_hi - vp->spring_lo)) * spd_t;
-        out->spring_pct = clamp_i((int)lroundf(base_sp * ((float)conf->spring / 35.0f)), 5, 100);
+        float base_sp;
+        if (tel->speed_mps < -1.0f) {
+            base_sp = (float)vp->spring_lo + 8.0f; /* light in reverse like a real car */
+        } else {
+            base_sp = (float)vp->spring_lo + ((float)(vp->spring_hi - vp->spring_lo)) * caster_t;
+        }
+        out->spring_pct = clamp_i((int)lroundf(base_sp * ((float)conf->spring / 55.0f)), 5, 100);
     } else if (mode == VEH_MODE_FOOT && tel && tel->valid) {
-        out->spring_pct = clamp_i((int)lroundf((float)vp->spring_lo * ((float)conf->spring / 35.0f)), 5, 35);
+        out->spring_pct = clamp_i((int)lroundf((float)vp->spring_lo * ((float)conf->spring / 55.0f)), 5, 35);
     } else {
-        const float mid = 0.5f * (float)(vp->spring_lo + vp->spring_hi);
-        out->spring_pct = clamp_i((int)lroundf(mid * ((float)conf->spring / 35.0f)), 5, 100);
+        const float mid = 0.65f * (float)vp->spring_hi;
+        out->spring_pct = clamp_i((int)lroundf(mid * ((float)conf->spring / 55.0f)), 5, 100);
     }
 
-    /* 5. Inverse speed-dependent hydraulic damper (ikt formula: heavy tire scrub at 0 km/h,
-     * drops cleanly as speed rises above 35 km/h so road detail & SAT feel crisp, not muddy!) */
+    /* 5. Inverse speed-dependent hydraulic damper (ikt formula: heavy tire scrub parked at 0 km/h,
+     * drops cleanly to low 12-16% once rolling so caster self-centering glides freely back to 0 deg!) */
     if (!conf->effects || conf->damper == 0) {
         out->damper_pct = 0;
     } else {
-        const float roll_off = clamp_f(abs_spd / 12.0f, 0.0f, 1.0f); /* 0 -> 43 km/h */
-        const float d_mult = 1.45f - 0.85f * roll_off;               /* 1.45x parked -> 0.60x at speed */
+        const float roll_off = clamp_f(abs_spd / 9.0f, 0.0f, 1.0f); /* 0 -> 32 km/h */
+        const float d_mult = 1.45f - 0.95f * roll_off;              /* 1.45x parked -> 0.50x rolling */
         const float d_base = (float)vp->damper_pct * d_mult;
-        out->damper_pct = clamp_i((int)lroundf(d_base * ((float)conf->damper / 28.0f)), 8, 100);
+        out->damper_pct = clamp_i((int)lroundf(d_base * ((float)conf->damper / 24.0f)), 8, 100);
     }
 
     /* 6. Dynamic 6-DOF constant-force torque (SAT + Understeer + Suspension Detail + Crashes) */
@@ -350,9 +361,17 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
                 s->impact_amp = 0.0f;
         }
 
-        /* Combine SAT (profiled to clear G29 deadzone) + suspension detail + crash thud */
-        float sat_prof = ffb_profile_curve(s->filt_lat) * 0.62f;
-        float raw_total = (sat_prof + road_detail + impact_now) * gain;
+        /* Active caster return assist: overcomes G29 gear friction near center so wheel finishes
+         * gliding cleanly to 0 deg after exiting a corner (2% deadband at center prevents hunting). */
+        float caster_assist = 0.0f;
+        if (tel->speed_mps > 1.5f && fabsf(steer_norm) > 0.025f && mode != VEH_MODE_AIR) {
+            const float sn = steer_norm > 0.0f ? (steer_norm - 0.025f) : (steer_norm + 0.025f);
+            caster_assist = clamp_f(-sn * 0.28f * caster_t, -0.24f, 0.24f);
+        }
+
+        /* Combine SAT (profiled to clear G29 deadzone) + active caster return + suspension detail + crash thud */
+        float sat_prof = ffb_profile_curve(s->filt_lat) * 0.58f;
+        float raw_total = (sat_prof + caster_assist + road_detail + impact_now) * gain;
         if (conf->invert_ffb)
             raw_total = -raw_total;
         raw_total = clamp_f(raw_total, -0.72f, 0.72f);

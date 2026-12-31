@@ -26,7 +26,7 @@ typedef struct {
     int road;         /* Road surface / pothole / kerb suspension feel: 0..100 (default 65) */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){35, 28, 72, 1, 1, 0, 1, 0, 1, 65})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){55, 24, 72, 1, 1, 0, 1, 0, 1, 65})
 
 typedef struct {
     const char *name;

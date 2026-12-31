@@ -54,7 +54,7 @@ static void test_conf_parser(void)
     assert(c.invert_ffb == 1);
 
     ffb_conf_parse(DEFAULT_FFB_CONF_TEXT, &c);
-    assert(c.spring == 35 && c.damper == 28 && c.gain == 72 && c.road == 65 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
+    assert(c.spring == 55 && c.damper == 24 && c.gain == 72 && c.road == 65 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
     printf("PASS test_conf_parser\n");
 }
 
@@ -104,7 +104,7 @@ static void test_ffb_synth(void)
     assert(o.spring_pct > 0 && o.spring_pct <= 20);
     c.foot_yield = 1;
 
-    /* High-speed right cornering -> subtle spring + inverse low damper + LEFTWARD SAT (< 0x80) */
+    /* High-speed right cornering -> brisk caster spring + low inverse damper + LEFTWARD SAT (< 0x80) */
     tel.in_vehicle = 1;
     tel.mode = VEH_MODE_CAR;
     tel.speed_mps = 32.0f;
@@ -112,12 +112,20 @@ static void test_ffb_synth(void)
     tel.lat_vel = 4.0f;
     for (int i = 0; i < 15; i++)
         ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 50000, 40000, 0.02f, &o);
-    assert(o.spring_pct >= 25 && o.spring_pct <= 45);
-    assert(o.damper_pct <= 22); /* inverse speed damper drops at speed! */
+    assert(o.spring_pct >= 65 && o.spring_pct <= 80);
+    assert(o.damper_pct <= 16); /* low rolling damper lets caster unwind freely! */
     assert(o.const_active == 1);
     assert(o.const_force < 0x70); /* strong profiled leftward SAT opposing right turn! */
     assert(o.led_mask > 0);
     uint8_t normal_force = o.const_force;
+
+    /* Parked (0 km/h) -> light spring (real cars don't snap back parked) + heavy rubber tire scrub damper */
+    tel.speed_mps = 0.0f;
+    tel.a_lat = 0.0f;
+    tel.lat_vel = 0.0f;
+    ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 0, 40000, 0.02f, &o);
+    assert(o.spring_pct <= 15);
+    assert(o.damper_pct >= 30);
 
     /* Pothole / kerb right-wheel hit (0.12 rad/s roll transient -> crisp brief leftward tug, capped <= 20%) */
     ffb_synth_reset(&s);

@@ -2,6 +2,14 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.2.3] - 2026-12-31
+
+### Added & Improved
+- **Real-Car Caster Self-Centering & Smooth Corner Unwind (`spring = 55`, `damper = 24`):**
+  - Parked (`0 km/h`): light spring (`~10%`) + heavy static tire-scrub damper (`~35%`) so the wheel doesn't artificially snap back while stationary.
+  - Forward rolling (`5–100+ km/h`): progressive `sqrt(speed)` caster return (`45–72%`) + gentle active caster assist in Slot 0 + low rolling damper (`12–16%`) so releasing the wheel after turning out of a corner unwinds briskly and cleanly right back to `0°`, just like a real car.
+  - Reverse (`< -1 m/s`): caster relaxes automatically (`~18%`) like real front-wheel geometry.
+
 ## [0.2.2] - 2026-12-31
 
 ### Added & Improved
