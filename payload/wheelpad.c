@@ -1323,6 +1323,8 @@ static int run(void)
     int combo_prev = 0;
     int use_veh_range = 0;
     int foot_yielding = 0;
+    int yield_neutral_sent = 0;
+    uint32_t yield_last_btns = 0;
     uint64_t login_grace_until = 0;
     wheel_preset eff_preset;
     memset(&eff_preset, 0, sizeof(eff_preset));
@@ -1611,6 +1613,7 @@ static int run(void)
             if (w.held & SRC_BIT(SRC_PS))
                 login_grace_until = now + 10000000u; /* pressing PS allows picking user with wheel */
             pad_state s;
+            int do_send = 1;
             if (foot_yielding) {
                 s = PAD_NEUTRAL;
                 if (now < login_grace_until) {
@@ -1621,11 +1624,20 @@ static int run(void)
                 } else if (w.held & SRC_BIT(SRC_PS)) {
                     s.buttons = PAD_PS;
                 }
+                /* Send once to neutralize, then stay silent so real DualSense sticks/buttons are never overwritten */
+                if (yield_neutral_sent && s.buttons == yield_last_btns)
+                    do_send = 0;
+                else {
+                    yield_neutral_sent = 1;
+                    yield_last_btns = s.buttons;
+                }
             } else {
+                yield_neutral_sent = 0;
+                yield_last_btns = 0;
                 wheel_map(&w, &eff_preset, &s);
             }
             const uint64_t t0 = now_us();
-            const int rc = vpad_send(&s);
+            const int rc = do_send ? vpad_send(&s) : 0;
             pthread_mutex_lock(&g_snap_lock);
             g_snap.in = w;
             g_snap.pad = s;
