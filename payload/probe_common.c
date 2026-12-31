@@ -13,8 +13,21 @@
 #include <ps5/klog.h>
 
 #define AUTHID_DEBUGGER UINT64_C(0x4800000000010003)
+#define PROBE_LOG_MAX_BYTES (512u * 1024u)
 
 static char g_log_path[128];
+
+static void log_rotate_if_needed(void)
+{
+    if (!g_log_path[0])
+        return;
+    struct stat st;
+    if (stat(g_log_path, &st) == 0 && (uint64_t)st.st_size >= PROBE_LOG_MAX_BYTES) {
+        char old_path[144];
+        snprintf(old_path, sizeof(old_path), "%s.old", g_log_path);
+        (void)rename(g_log_path, old_path);
+    }
+}
 
 void probe_log_open(const char *name)
 {
@@ -37,6 +50,7 @@ static void log_write(int to_klog, const char *fmt, va_list ap)
     }
     if (!g_log_path[0])
         return;
+    log_rotate_if_needed();
     const int fd = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
         return;

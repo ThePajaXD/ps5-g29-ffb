@@ -188,6 +188,21 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
     const float rx = m[0], ry = m[1], rz = m[2];
     const float fx = m[4], fy = m[5], fz = m[6];
     const float ux = m[8], uy = m[9], uz = m[10];
+
+    /* Build-mismatch / corrupt-memory guard: ensure coordinates are finite and the 3x3
+     * orientation basis has unit-length axes before emitting any FFB kinematics. */
+    const float rn2 = rx * rx + ry * ry + rz * rz;
+    const float fn2 = fx * fx + fy * fy + fz * fz;
+    const float un2 = ux * ux + uy * uy + uz * uz;
+    if (!(fabsf(px) < 1e6f) || !(fabsf(py) < 1e6f) || !(fabsf(pz) < 1e5f) ||
+        !(rn2 >= 0.80f && rn2 <= 1.20f) || !(fn2 >= 0.80f && fn2 <= 1.20f) ||
+        !(un2 >= 0.80f && un2 <= 1.20f)) {
+        out->in_vehicle = 0;
+        out->vclass = VEH_CLASS_FOOT;
+        ctx->last_veh = 0;
+        gta6_tel_reset_kinematics(ctx);
+        return 1;
+    }
     const float yaw = atan2f(fy, fx);
 
     if (veh != ctx->last_veh) {

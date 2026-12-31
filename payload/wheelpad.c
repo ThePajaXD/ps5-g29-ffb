@@ -22,12 +22,15 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/user.h>
 #include <time.h>
 #include <unistd.h>
@@ -45,7 +48,7 @@
 #include "wheelpad_map.h"
 #include "wheelpad_web.h"
 
-#define FFB_VERSION "0.4.0"
+#define FFB_VERSION "0.4.1"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -53,21 +56,96 @@
 #define PRESET_DIR PROBE_DIR "/presets"
 #define STOP_FILE PROBE_DIR "/stop"
 
-#define SCAN_MS 1000        /* between looks for a wheel */
-#define RETRY_MS 15000      /* after a failed open: each one resets the wheel, which may recalibrate */
-#define KEEP_PAD_MS 10000   /* a wheel unplugged for less than this keeps its virtual pad */
-#define HOUSEKEEPING_MS 1000 /* stop file, settings, presets and game checks (1s cuts /data stat jitter) */
-#define STATS_MS 10000      /* timing line in the log */
-#define TITLE_MS 2000       /* between looks at which game is running */
-#define MAX_ERRORS 50       /* in a row */
+#define SCAN_MS 1000         /* between looks for a wheel */
+#define RETRY_MS 15000       /* after a failed open: each one resets the wheel, which may recalibrate */
+#define KEEP_PAD_MS 10000    /* a wheel unplugged for less than this keeps its virtual pad */
+#define HOUSEKEEPING_MS 1000 /* periodic in-memory telemetry/stats snapshot (0 FS syscalls in RT loop) */
+#define STATS_MS 10000       /* timing line in the log */
+#define TITLE_MS 1000        /* background game/file watcher cadence */
+#define TEL_LOST_DEBOUNCE_US 1000000u /* keep vehicle range across transient loading/telemetry dips */
+#define MAX_ERRORS 50        /* in a row */
 #define MAX_PRESETS 16
 
-static volatile sig_atomic_t g_quit;
+static _Atomic int g_quit;
 
 static void on_signal(int sig)
 {
     (void)sig;
-    g_quit = 1;
+    atomic_store_explicit(&g_quit, 1, memory_order_relaxed);
+}
+
+/* Lock-protected async log & notification ring buffers so the 250 Hz / 100 Hz
+ * real-time loop NEVER calls fopen/write/fsync/ShellUI IPC on the hot path. */
+#define RT_LOG_SLOTS 16
+#define RT_NOTIFY_SLOTS 4
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_rt_logs[RT_LOG_SLOTS][512];
+static int g_rt_log_head, g_rt_log_tail;
+static char g_rt_notifies[RT_NOTIFY_SLOTS][192];
+static int g_rt_notify_head, g_rt_notify_tail;
+
+static void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void rt_log(const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    pthread_mutex_lock(&g_log_lock);
+    const int next = (g_rt_log_tail + 1) & (RT_LOG_SLOTS - 1);
+    if (next != g_rt_log_head) {
+        memcpy(g_rt_logs[g_rt_log_tail], buf, sizeof(buf));
+        g_rt_log_tail = next;
+    }
+    pthread_mutex_unlock(&g_log_lock);
+}
+
+static void rt_notify(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void rt_notify(const char *fmt, ...)
+{
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    pthread_mutex_lock(&g_log_lock);
+    const int next = (g_rt_notify_tail + 1) & (RT_NOTIFY_SLOTS - 1);
+    if (next != g_rt_notify_head) {
+        memcpy(g_rt_notifies[g_rt_notify_tail], buf, sizeof(buf));
+        g_rt_notify_tail = next;
+    }
+    pthread_mutex_unlock(&g_log_lock);
+}
+
+static void drain_rt_messages(void)
+{
+    for (;;) {
+        char lmsg[512];
+        char nmsg[192];
+        lmsg[0] = 0;
+        nmsg[0] = 0;
+        pthread_mutex_lock(&g_log_lock);
+        if (g_rt_log_head != g_rt_log_tail) {
+            memcpy(lmsg, g_rt_logs[g_rt_log_head], sizeof(lmsg));
+            g_rt_log_head = (g_rt_log_head + 1) & (RT_LOG_SLOTS - 1);
+        }
+        if (g_rt_notify_head != g_rt_notify_tail) {
+            memcpy(nmsg, g_rt_notifies[g_rt_notify_head], sizeof(nmsg));
+            g_rt_notify_head = (g_rt_notify_head + 1) & (RT_NOTIFY_SLOTS - 1);
+        }
+        pthread_mutex_unlock(&g_log_lock);
+        if (!lmsg[0] && !nmsg[0])
+            break;
+        if (lmsg[0])
+            probe_log("%s", lmsg);
+        if (nmsg[0])
+            probe_notify("%s", nmsg);
+    }
 }
 
 static uint64_t now_us(void)
@@ -213,16 +291,30 @@ static void *g_tx_frame[1] = {g_tx};
 static uint32_t g_tx_len[1];
 static int g_tx_open;
 static int g_tx_busy;
-static uint8_t g_tx_q[16][7];
+static uint8_t g_tx_q[16][7]; /* critical FIFO: range, spring, damper, stop */
 static int g_tx_head, g_tx_tail;
+static int g_tx_const_pending; /* latest-wins slot: 100 Hz constant-force never starves FIFO */
+static uint8_t g_tx_const_cmd[7];
+static int g_tx_led_pending; /* latest-wins slot: shift LEDs */
+static uint8_t g_tx_led_cmd[7];
 static int g_tx_ok_logged, g_tx_err_logged;
 
 static void g29_tx_kick(void)
 {
-    if (g_usb < 0 || !g_tx_open || g_tx_busy || g_tx_head == g_tx_tail)
+    if (g_usb < 0 || !g_tx_open || g_tx_busy)
         return;
-    memcpy(g_tx, g_tx_q[g_tx_head], 7);
-    g_tx_head = (g_tx_head + 1) & 15;
+    if (g_tx_head != g_tx_tail) {
+        memcpy(g_tx, g_tx_q[g_tx_head], 7);
+        g_tx_head = (g_tx_head + 1) & 15;
+    } else if (g_tx_const_pending) {
+        memcpy(g_tx, g_tx_const_cmd, 7);
+        g_tx_const_pending = 0;
+    } else if (g_tx_led_pending) {
+        memcpy(g_tx, g_tx_led_cmd, 7);
+        g_tx_led_pending = 0;
+    } else {
+        return;
+    }
     g_tx_len[0] = 7;
     g_ep[1].status = -1;
     g_ep[1].flags = 0;
@@ -233,7 +325,7 @@ static void g29_tx_kick(void)
         g_tx_busy = 1;
     } else if (g_tx_err_logged < 5) {
         g_tx_err_logged++;
-        probe_log("ffb: USB_FS_START tx error %d\n", errno);
+        rt_log("ffb: USB_FS_START tx error %d\n", errno);
     }
 }
 
@@ -246,6 +338,26 @@ static int g29_ffb_queue(const uint8_t cmd[7])
         return -ENOSPC;
     memcpy(g_tx_q[g_tx_tail], cmd, 7);
     g_tx_tail = next;
+    g29_tx_kick();
+    return 0;
+}
+
+static int g29_ffb_queue_const(const uint8_t cmd[7])
+{
+    if (g_usb < 0 || !g_tx_open)
+        return -ENODEV;
+    memcpy(g_tx_const_cmd, cmd, 7);
+    g_tx_const_pending = 1;
+    g29_tx_kick();
+    return 0;
+}
+
+static int g29_ffb_queue_led(const uint8_t cmd[7])
+{
+    if (g_usb < 0 || !g_tx_open)
+        return -ENODEV;
+    memcpy(g_tx_led_cmd, cmd, 7);
+    g_tx_led_pending = 1;
     g29_tx_kick();
     return 0;
 }
@@ -362,7 +474,7 @@ static void g29_ffb_set_range(int deg)
         g_ffb_hw_range = deg < 40 ? 40 : (deg > 900 ? 900 : deg);
         g_ffb_last_range = g_ffb_hw_range;
     }
-    probe_log("ffb: set hardware range %d deg (rc=%d)\n", deg, rc);
+    rt_log("ffb: set hardware range %d deg (rc=%d)\n", deg, rc);
 }
 
 static void g29_ffb_set_spring(int pct, int log_it)
@@ -377,7 +489,7 @@ static void g29_ffb_set_spring(int pct, int log_it)
         const int rc = g29_ffb_queue(off);
         g_ffb_last_spring = 0;
         if (log_it)
-            probe_log("ffb: autocenter spring OFF (rc=%d)\n", rc);
+            rt_log("ffb: autocenter spring OFF (rc=%d)\n", rc);
         return;
     }
     uint8_t set_cmd[7], on_cmd[7];
@@ -386,7 +498,7 @@ static void g29_ffb_set_spring(int pct, int log_it)
     const int r2 = g29_ffb_queue(on_cmd);
     g_ffb_last_spring = pct;
     if (log_it)
-        probe_log("ffb: autocenter spring %d%% (k=%u clip=%u rc=%d,%d)\n", pct, set_cmd[2], set_cmd[4], r1, r2);
+        rt_log("ffb: autocenter spring %d%% (k=%u clip=%u rc=%d,%d)\n", pct, set_cmd[2], set_cmd[4], r1, r2);
 }
 
 static void g29_ffb_set_damper(int pct)
@@ -412,6 +524,7 @@ static void g29_ffb_set_damper(int pct)
 static void g29_ffb_set_constant(uint8_t force, int active)
 {
     if (!active) {
+        g_tx_const_pending = 0;
         if (g_ffb_const_running) {
             uint8_t cmd[7];
             g29_encode_constant_stop(cmd);
@@ -425,7 +538,7 @@ static void g29_ffb_set_constant(uint8_t force, int active)
         return;
     uint8_t cmd[7];
     g29_encode_constant(cmd, force, g_ffb_const_running);
-    if (g29_ffb_queue(cmd) == 0) {
+    if (g29_ffb_queue_const(cmd) == 0) {
         g_ffb_const_running = 1;
         g_ffb_last_const = (int)force;
     }
@@ -438,7 +551,7 @@ static void g29_ffb_set_leds(uint8_t mask)
         return;
     uint8_t cmd[7];
     g29_encode_leds(cmd, mask);
-    if (g29_ffb_queue(cmd) == 0)
+    if (g29_ffb_queue_led(cmd) == 0)
         g_ffb_last_led_mask = (int)mask;
 }
 
@@ -584,7 +697,7 @@ static void wheel_close(int give_back)
         g29_ffb_set_damper(0);
         g29_ffb_set_spring(0, 1);
         g29_ffb_set_leds(0);
-        for (int i = 0; i < 20 && (g_tx_busy || g_tx_head != g_tx_tail); i++) {
+        for (int i = 0; i < 20 && (g_tx_busy || g_tx_head != g_tx_tail || g_tx_const_pending || g_tx_led_pending); i++) {
             struct usb_fs_complete comp;
             memset(&comp, 0, sizeof(comp));
             if (ioctl(g_usb, USB_FS_COMPLETE, &comp) == 0 && comp.ep_index == 1) {
@@ -604,6 +717,8 @@ static void wheel_close(int give_back)
     }
     g_tx_busy = 0;
     g_tx_head = g_tx_tail = 0;
+    g_tx_const_pending = 0;
+    g_tx_led_pending = 0;
     struct usb_fs_close c;
     memset(&c, 0, sizeof(c));
     (void)ioctl(g_usb, USB_FS_CLOSE, &c);
@@ -639,6 +754,8 @@ static int wheel_open(void)
     g_tx_open = 0;
     g_tx_busy = 0;
     g_tx_head = g_tx_tail = 0;
+    g_tx_const_pending = 0;
+    g_tx_led_pending = 0;
     g_tx_ok_logged = g_tx_err_logged = 0;
     struct usb_fs_init init;
     memset(&init, 0, sizeof(init));
@@ -703,10 +820,10 @@ static int wheel_read(uint8_t *out)
             if (g_ep[1].status == 0) {
                 g_ffb_tx_ok++;
                 if (!g_tx_ok_logged++)
-                    probe_log("ffb: first Interrupt OUT transfer succeeded\n");
+                    rt_log("ffb: first Interrupt OUT transfer succeeded\n");
             } else if (g_tx_err_logged < 5) {
                 g_tx_err_logged++;
-                probe_log("ffb: Interrupt OUT transfer status=%d\n", g_ep[1].status);
+                rt_log("ffb: Interrupt OUT transfer status=%d\n", g_ep[1].status);
             }
             g29_tx_kick();
             continue;
@@ -750,8 +867,20 @@ int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 static pthread_mutex_t g_title_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_title[16]; /* "" while no game runs */
 static pid_t g_game_pid = -1;
-static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
-static char g_pending_log[512]; /* formatted stats flushed on background thread (0ms real-time I/O stall!) */
+
+/* Shared config state updated exclusively on the background watcher thread and
+ * consumed lock-free via generation counters in the 250 Hz / 100 Hz RT loop. */
+static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static wheelpad_conf g_bg_conf = WHEELPAD_CONF_DEFAULT;
+static wheel_preset g_bg_presets[MAX_PRESETS];
+static int g_bg_npresets;
+static ffb_conf_t g_bg_ffb_conf = FFB_CONF_DEFAULT;
+static _Atomic uint32_t g_cfg_gen = 0;
+static _Atomic uint32_t g_ffb_gen = 0;
+static _Atomic int g_ctl_changed = 0;
+static int g_web_conf_dirty = 0; /* protected by g_snap_lock */
+
+static void bg_housekeeping_step(void);
 
 /* Any "ABCD12345" title ID except system apps (NPXS...), as padscan does. */
 static int looks_like_game(const char *t)
@@ -799,32 +928,28 @@ static void find_game(char *out, size_t cap, pid_t *pid_out)
     free(b);
 }
 
-/* Its own thread, so process walks & periodic stats disk writes never stall the real-time wheel loop. */
+/* Background thread: handles process walks, config/preset/stop-file watching,
+ * and async log/notification draining so the RT wheel loop never touches disk. */
 static void *title_thread(void *arg)
 {
     (void)arg;
-    while (!g_quit) {
-        char t[16];
-        pid_t gpid = -1;
-        find_game(t, sizeof(t), &gpid);
-        pthread_mutex_lock(&g_title_lock);
-        memcpy(g_title, t, sizeof(g_title));
-        g_game_pid = gpid;
-        pthread_mutex_unlock(&g_title_lock);
-        for (int i = 0; i < TITLE_MS / 100 && !g_quit; i++) {
-            char msg[512];
-            msg[0] = 0;
-            pthread_mutex_lock(&g_log_lock);
-            if (g_pending_log[0]) {
-                memcpy(msg, g_pending_log, sizeof(msg));
-                g_pending_log[0] = 0;
-            }
-            pthread_mutex_unlock(&g_log_lock);
-            if (msg[0])
-                probe_log("%s", msg);
-            usleep(100000);
+    int tick = 0;
+    while (!atomic_load_explicit(&g_quit, memory_order_relaxed)) {
+        if ((tick % 20) == 0) {
+            char t[16];
+            pid_t gpid = -1;
+            find_game(t, sizeof(t), &gpid);
+            pthread_mutex_lock(&g_title_lock);
+            memcpy(g_title, t, sizeof(g_title));
+            g_game_pid = gpid;
+            pthread_mutex_unlock(&g_title_lock);
         }
+        bg_housekeeping_step();
+        drain_rt_messages();
+        tick++;
+        usleep(100000);
     }
+    drain_rt_messages();
     return NULL;
 }
 
@@ -929,43 +1054,14 @@ static void install_files(void)
         if (!strstr(ffb_txt, "auto_vehicle")) {
             write_file(FFB_CONF_FILE, DEFAULT_FFB_CONF_TEXT);
             probe_log("ffb: upgraded %s\n", FFB_CONF_FILE);
-        } else {
-            if (!strstr(ffb_txt, "foot_yield")) {
-                FILE *af = fopen(FFB_CONF_FILE, "a");
-                if (af) {
-                    fputs("\n# Yield control to DualSense & turn off FFB while on foot in GTA VI: 0 or 1\n"
-                          "foot_yield = 1\n", af);
-                    fclose(af);
-                    probe_log("ffb: added foot_yield=1 to %s\n", FFB_CONF_FILE);
-                }
-            }
-            if (!strstr(ffb_txt, "road")) {
-                FILE *af = fopen(FFB_CONF_FILE, "a");
-                if (af) {
-                    fputs("\n# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
-                          "road = 50\n", af);
-                    fclose(af);
-                    probe_log("ffb: added road=50 to %s\n", FFB_CONF_FILE);
-                }
-            }
-            if (!strstr(ffb_txt, "safe_mode")) {
-                FILE *af = fopen(FFB_CONF_FILE, "a");
-                if (af) {
-                    fputs("\n# Motor/gear protection caps + thermal guard (recommended for 24V 3A PSU or repaired G29): 0 or 1\n"
-                          "safe_mode = 1\n", af);
-                    fclose(af);
-                    probe_log("ffb: added safe_mode=1 to %s\n", FFB_CONF_FILE);
-                }
-            }
-            if (!strstr(ffb_txt, "clutch_handbrake")) {
-                FILE *af = fopen(FFB_CONF_FILE, "a");
-                if (af) {
-                    fputs("\n# Map G29 clutch pedal to handbrake (R1) for effortless drifting in cars/bikes: 0 or 1\n"
-                          "clutch_handbrake = 1\n", af);
-                    fclose(af);
-                    probe_log("ffb: added clutch_handbrake=1 to %s\n", FFB_CONF_FILE);
-                }
-            }
+        } else if (!strstr(ffb_txt, "foot_yield") || !strstr(ffb_txt, "road") ||
+                   !strstr(ffb_txt, "safe_mode") || !strstr(ffb_txt, "clutch_handbrake")) {
+            ffb_conf_t migrated;
+            ffb_conf_parse(ffb_txt, &migrated);
+            char out_txt[1024];
+            ffb_conf_format(&migrated, out_txt, sizeof(out_txt));
+            if (write_file(FFB_CONF_FILE, out_txt) == 0)
+                probe_log("ffb: atomically migrated %s (safe_mode=%d)\n", FFB_CONF_FILE, migrated.safe_mode);
         }
     }
 }
@@ -1087,23 +1183,31 @@ static wheelpad_conf load_conf(const wheelpad_conf *previous)
     return c;
 }
 
-static void load_ffb_conf(void)
+static void load_ffb_conf_into(ffb_conf_t *dst)
 {
     char text[2048];
     if (read_settings(FFB_CONF_FILE, text, sizeof(text)) > 0)
-        ffb_conf_parse(text, &g_ffb_conf);
+        ffb_conf_parse(text, dst);
     else
-        g_ffb_conf = FFB_CONF_DEFAULT;
+        *dst = FFB_CONF_DEFAULT;
     probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% road=%d%% safe=%d fx=%d auto=%d range=%d leds=%d inv=%d yield=%d clutch_hb=%d\n",
-              g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.road, g_ffb_conf.safe_mode,
-              g_ffb_conf.effects, g_ffb_conf.auto_vehicle, g_ffb_conf.range, g_ffb_conf.leds,
-              g_ffb_conf.invert_ffb, g_ffb_conf.foot_yield, g_ffb_conf.clutch_handbrake);
+              dst->spring, dst->damper, dst->gain, dst->road, dst->safe_mode,
+              dst->effects, dst->auto_vehicle, dst->range, dst->leds,
+              dst->invert_ffb, dst->foot_yield, dst->clutch_handbrake);
 }
 
 static void build_effective_preset(const wheel_preset *base, veh_class_t vclass, int use_veh, wheel_preset *out)
 {
     veh_apply_preset_overrides(base, vclass, use_veh, out);
     veh_apply_clutch_handbrake(base, vclass, g_ffb_conf.clutch_handbrake, out);
+    /* Keep software steering range strictly 1:1 with hardware lock-to-lock stop
+     * when the user sets a manual range override (prevents double-scaling). */
+    if (g_ffb_conf.range > 0) {
+        int r = g_ffb_conf.range;
+        if (r < 40) r = 40;
+        if (r > 900) r = 900;
+        out->steer_range = r;
+    }
 }
 
 static void g29_ffb_apply_output(const ffb_output_t *o, int force_log)
@@ -1125,26 +1229,50 @@ static void g29_ffb_apply_output(const ffb_output_t *o, int force_log)
 }
 
 /* The preset to use now: the one wheelpad.conf names, else the one for the running game. */
-static int choose_preset(const wheelpad_conf *c, const char *title)
+static int choose_preset_from(const wheel_preset *list, int count, const wheelpad_conf *c, const char *title)
 {
     static char warned[PRESET_NAME_LEN];
     if (strcmp(c->preset, "auto")) {
-        for (int i = 0; i < g_npresets; i++)
-            if (!strcmp(g_presets[i].name, c->preset))
+        for (int i = 0; i < count; i++)
+            if (!strcmp(list[i].name, c->preset))
                 return i;
         if (strcmp(warned, c->preset)) {
             snprintf(warned, sizeof(warned), "%s", c->preset);
-            probe_notify("WheelPad: no preset called %s in presets/, picking by game instead", c->preset);
+            rt_notify("WheelPad: no preset called %s in presets/, picking by game instead", c->preset);
         }
     }
-    return preset_for_title(g_presets, g_npresets, title);
+    return preset_for_title(list, count, title);
 }
 
 /* ---------------------------------------------------------------- one copy at a time */
 
-/* Asks a running copy to stop through the stop file, so it can remove its pad and hand the wheel back. */
+/* Asks a running copy to stop gracefully via loopback control port (and stop file fallback),
+ * avoiding waiting 4s on a recycled PID. */
 static void replace_running_copy(void)
 {
+    /* Fast graceful stop via 127.0.0.1:WHEELPAD_CTL_PORT if an instance is listening */
+    int sent_ctl_stop = 0;
+    const int sfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sfd >= 0) {
+        struct timeval tv = {0, 300000};
+        setsockopt(sfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(sfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        struct sockaddr_in a;
+        memset(&a, 0, sizeof(a));
+        a.sin_len = sizeof(a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons(WHEELPAD_CTL_PORT);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(sfd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+            (void)send(sfd, "STOP\n", 5, 0);
+            shutdown(sfd, SHUT_WR);
+            char tmp[32];
+            (void)recv(sfd, tmp, sizeof(tmp), 0);
+            sent_ctl_stop = 1;
+        }
+        close(sfd);
+    }
+
     int old = 0;
     FILE *f = fopen(PID_FILE, "r");
     if (f) {
@@ -1152,11 +1280,14 @@ static void replace_running_copy(void)
             old = 0;
         fclose(f);
     }
-    if (old > 0 && old != getpid() && kill(old, 0) == 0) {
-        const int fd = open(STOP_FILE, O_WRONLY | O_CREAT, 0666);
-        if (fd >= 0)
-            close(fd);
-        for (int i = 0; i < 40 && access(PID_FILE, F_OK) == 0; i++) /* it deletes its pid file last */
+    if (sent_ctl_stop || (old > 0 && old != getpid() && kill(old, 0) == 0)) {
+        if (!sent_ctl_stop) {
+            const int fd = open(STOP_FILE, O_WRONLY | O_CREAT, 0666);
+            if (fd >= 0)
+                close(fd);
+        }
+        const int max_wait = sent_ctl_stop ? 30 : 20;
+        for (int i = 0; i < max_wait && access(PID_FILE, F_OK) == 0; i++)
             usleep(100000);
     }
     unlink(STOP_FILE);
@@ -1202,8 +1333,6 @@ static pthread_mutex_t g_snap_lock = PTHREAD_MUTEX_INITIALIZER;
 static wheelpad_status g_snap;         /* what STATUS and INPUT report; the main loop keeps it current */
 static ffb_web_snap_t g_web_snap;      /* live telemetry & config for HTTP cockpit on :26452 */
 static ffb_conf_t g_web_pending_conf;  /* updated via POST /api/config */
-static volatile sig_atomic_t g_web_conf_dirty;
-static volatile sig_atomic_t g_ctl_changed; /* the app changed files: apply them now */
 
 static int ctl_path(const char *file, char *path, size_t cap)
 {
@@ -1263,13 +1392,13 @@ static void ctl_status(void *ctx, wheelpad_status *st)
 static void ctl_stop(void *ctx)
 {
     (void)ctx;
-    g_quit = 1;
+    atomic_store_explicit(&g_quit, 1, memory_order_relaxed);
 }
 
 static void ctl_changed(void *ctx)
 {
     (void)ctx;
-    g_ctl_changed = 1;
+    atomic_store_explicit(&g_ctl_changed, 1, memory_order_release);
 }
 
 static const ctl_store CTL_STORE = {NULL,       ctl_read,   ctl_write, ctl_remove, ctl_list,
@@ -1325,7 +1454,7 @@ static void *ctl_thread(void *arg)
 {
     (void)arg;
     int fd = -1, told = 0;
-    while (!g_quit) {
+    while (!atomic_load_explicit(&g_quit, memory_order_relaxed)) {
         if (fd < 0 && (fd = ctl_listen()) < 0) {
             if (!told++)
                 probe_log("app: cannot listen on 127.0.0.1:%d (error %d); retrying\n", WHEELPAD_CTL_PORT, errno);
@@ -1362,8 +1491,8 @@ static int web_apply_conf(void *ctx, const ffb_conf_t *new_conf)
     pthread_mutex_lock(&g_snap_lock);
     g_web_pending_conf = *new_conf;
     g_web_snap.conf = *new_conf;
-    pthread_mutex_unlock(&g_snap_lock);
     g_web_conf_dirty = 1;
+    pthread_mutex_unlock(&g_snap_lock);
     return 0;
 }
 
@@ -1390,7 +1519,7 @@ static int web_listen(void)
 static void web_serve(int c)
 {
     static char req[WHEELPAD_WEB_MAX_REQ + 1], resp[WHEELPAD_WEB_MAX_RESP];
-    struct timeval tv = {2, 0};
+    struct timeval tv = {0, 500000}; /* 500ms timeout so a stalled mobile tab never hangs :26452 */
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     const int on = 1;
@@ -1450,7 +1579,7 @@ static void *web_thread(void *arg)
 {
     (void)arg;
     int fd = -1, told = 0;
-    while (!g_quit) {
+    while (!atomic_load_explicit(&g_quit, memory_order_relaxed)) {
         if (fd < 0 && (fd = web_listen()) < 0) {
             if (!told++)
                 probe_log("web: cannot listen on :%d (error %d); retrying\n", WHEELPAD_WEB_PORT, errno);
@@ -1475,14 +1604,140 @@ static void *web_thread(void *arg)
     return NULL;
 }
 
+static uint64_t g_bg_conf_stamp, g_bg_dir_stamp, g_bg_ffb_stamp;
+static uint64_t g_bg_conf_seen, g_bg_dir_seen, g_bg_ffb_seen;
+static uint64_t g_bg_conf_seen_at, g_bg_dir_seen_at, g_bg_ffb_seen_at;
+static uint64_t g_bg_next_fs_check;
+
+static void bg_init_config(void)
+{
+    wheelpad_conf c = load_conf(NULL);
+    ffb_conf_t fc = FFB_CONF_DEFAULT;
+    load_ffb_conf_into(&fc);
+    pthread_mutex_lock(&g_cfg_lock);
+    g_bg_conf = c;
+    g_bg_ffb_conf = fc;
+    load_presets();
+    memcpy(g_bg_presets, g_presets, sizeof(g_bg_presets));
+    g_bg_npresets = g_npresets;
+    pthread_mutex_unlock(&g_cfg_lock);
+    pthread_mutex_lock(&g_snap_lock);
+    g_web_snap.conf = fc;
+    pthread_mutex_unlock(&g_snap_lock);
+    g_bg_conf_stamp = g_bg_conf_seen = file_stamp(CONF_FILE);
+    g_bg_dir_stamp = g_bg_dir_seen = presets_stamp();
+    g_bg_ffb_stamp = g_bg_ffb_seen = file_stamp(FFB_CONF_FILE);
+    g_bg_next_fs_check = now_us() + HOUSEKEEPING_MS * 1000u;
+    atomic_fetch_add_explicit(&g_cfg_gen, 1u, memory_order_release);
+    atomic_fetch_add_explicit(&g_ffb_gen, 1u, memory_order_release);
+}
+
+/* Runs ONLY on title_thread (100ms cadence): all FS stat/opendir/fopen/fsync live here. */
+static void bg_housekeeping_step(void)
+{
+    const uint64_t now = now_us();
+
+    /* 1. Immediate web cockpit config apply */
+    int web_dirty = 0;
+    ffb_conf_t pending_fc = FFB_CONF_DEFAULT;
+    pthread_mutex_lock(&g_snap_lock);
+    if (g_web_conf_dirty) {
+        web_dirty = 1;
+        g_web_conf_dirty = 0;
+        pending_fc = g_web_pending_conf;
+    }
+    pthread_mutex_unlock(&g_snap_lock);
+    if (web_dirty) {
+        pthread_mutex_lock(&g_cfg_lock);
+        g_bg_ffb_conf = pending_fc;
+        pthread_mutex_unlock(&g_cfg_lock);
+        atomic_fetch_add_explicit(&g_ffb_gen, 1u, memory_order_release);
+        g_bg_ffb_stamp = g_bg_ffb_seen = file_stamp(FFB_CONF_FILE);
+        probe_log("web: applied spring=%d%% damper=%d%% gain=%d%% road=%d%% safe=%d clutch_hb=%d range=%d\n",
+                  pending_fc.spring, pending_fc.damper, pending_fc.gain, pending_fc.road,
+                  pending_fc.safe_mode, pending_fc.clutch_handbrake, pending_fc.range);
+    }
+
+    /* 2. Immediate loopback control-service reload */
+    if (atomic_exchange_explicit(&g_ctl_changed, 0, memory_order_acq_rel)) {
+        wheelpad_conf next_c = load_conf(&g_bg_conf);
+        pthread_mutex_lock(&g_cfg_lock);
+        g_bg_conf = next_c;
+        load_presets();
+        memcpy(g_bg_presets, g_presets, sizeof(g_bg_presets));
+        g_bg_npresets = g_npresets;
+        pthread_mutex_unlock(&g_cfg_lock);
+        atomic_fetch_add_explicit(&g_cfg_gen, 1u, memory_order_release);
+        g_bg_conf_stamp = g_bg_conf_seen = file_stamp(CONF_FILE);
+        g_bg_dir_stamp = g_bg_dir_seen = presets_stamp();
+    }
+
+    /* 3. Periodic 1s stop-file & FTP-edit watcher */
+    if (now < g_bg_next_fs_check)
+        return;
+    g_bg_next_fs_check = now + HOUSEKEEPING_MS * 1000u;
+
+    if (probe_stop_requested()) {
+        atomic_store_explicit(&g_quit, 1, memory_order_relaxed);
+        return;
+    }
+
+    const uint64_t cs = file_stamp(CONF_FILE), ds = presets_stamp(), fs = file_stamp(FFB_CONF_FILE);
+    if (cs != g_bg_conf_seen) {
+        g_bg_conf_seen = cs;
+        g_bg_conf_seen_at = now;
+    }
+    if (ds != g_bg_dir_seen) {
+        g_bg_dir_seen = ds;
+        g_bg_dir_seen_at = now;
+    }
+    if (fs != g_bg_ffb_seen) {
+        g_bg_ffb_seen = fs;
+        g_bg_ffb_seen_at = now;
+    }
+    if (cs != g_bg_conf_stamp && now - g_bg_conf_seen_at >= 1000000u) {
+        g_bg_conf_stamp = cs;
+        wheelpad_conf next_c = load_conf(&g_bg_conf);
+        pthread_mutex_lock(&g_cfg_lock);
+        g_bg_conf = next_c;
+        pthread_mutex_unlock(&g_cfg_lock);
+        atomic_fetch_add_explicit(&g_cfg_gen, 1u, memory_order_release);
+    }
+    if (ds != g_bg_dir_stamp && now - g_bg_dir_seen_at >= 1000000u) {
+        g_bg_dir_stamp = ds;
+        pthread_mutex_lock(&g_cfg_lock);
+        load_presets();
+        memcpy(g_bg_presets, g_presets, sizeof(g_bg_presets));
+        g_bg_npresets = g_npresets;
+        pthread_mutex_unlock(&g_cfg_lock);
+        atomic_fetch_add_explicit(&g_cfg_gen, 1u, memory_order_release);
+    }
+    if (fs != g_bg_ffb_stamp && now - g_bg_ffb_seen_at >= 1000000u) {
+        g_bg_ffb_stamp = fs;
+        ffb_conf_t next_fc = FFB_CONF_DEFAULT;
+        load_ffb_conf_into(&next_fc);
+        pthread_mutex_lock(&g_cfg_lock);
+        g_bg_ffb_conf = next_fc;
+        pthread_mutex_unlock(&g_cfg_lock);
+        atomic_fetch_add_explicit(&g_ffb_gen, 1u, memory_order_release);
+    }
+}
+
 static int run(void)
 {
-    wheelpad_conf conf = load_conf(NULL);
-    load_ffb_conf();
-    uint64_t conf_stamp = file_stamp(CONF_FILE), dir_stamp = presets_stamp(), ffb_stamp = file_stamp(FFB_CONF_FILE);
-    uint64_t conf_seen = conf_stamp, dir_seen = dir_stamp, ffb_seen = ffb_stamp;
-    uint64_t conf_seen_at = 0, dir_seen_at = 0, ffb_seen_at = 0;
-    load_presets();
+    wheelpad_conf conf = WHEELPAD_CONF_DEFAULT;
+    wheel_preset presets[MAX_PRESETS];
+    int npresets = 0;
+    uint32_t cfg_gen = 0, ffb_gen = 0;
+    pthread_mutex_lock(&g_cfg_lock);
+    conf = g_bg_conf;
+    g_ffb_conf = g_bg_ffb_conf;
+    memcpy(presets, g_bg_presets, sizeof(presets));
+    npresets = g_bg_npresets;
+    cfg_gen = atomic_load_explicit(&g_cfg_gen, memory_order_acquire);
+    ffb_gen = atomic_load_explicit(&g_ffb_gen, memory_order_acquire);
+    pthread_mutex_unlock(&g_cfg_lock);
+
     int active = -1;
     char title[16] = "", shown_title[16] = "-";
     pid_t game_pid = -1;
@@ -1506,6 +1761,7 @@ static int run(void)
     veh_class_t veh_class = VEH_CLASS_SPORTS;
     veh_class_t cand_class = VEH_CLASS_SPORTS;
     uint64_t cand_since = 0;
+    uint64_t tel_lost_since = 0;
     int combo_prev = 0;
     int use_veh_range = 0;
     int foot_yielding = 0;
@@ -1540,78 +1796,41 @@ static int run(void)
     memset(&tm, 0, sizeof(tm));
     tm.since = now;
 
-    while (!g_quit) {
+    while (!atomic_load_explicit(&g_quit, memory_order_relaxed)) {
         now = now_us();
 
-        if (now >= next_check || g_ctl_changed || g_web_conf_dirty) {
+        const uint32_t cur_cfg_gen = atomic_load_explicit(&g_cfg_gen, memory_order_acquire);
+        const uint32_t cur_ffb_gen = atomic_load_explicit(&g_ffb_gen, memory_order_acquire);
+        if (now >= next_check || cur_cfg_gen != cfg_gen || cur_ffb_gen != ffb_gen) {
             next_check = now + HOUSEKEEPING_MS * 1000u;
-            if (probe_stop_requested())
-                break;
-            const uint64_t cs = file_stamp(CONF_FILE), ds = presets_stamp(), fs = file_stamp(FFB_CONF_FILE);
-            if (g_web_conf_dirty) {
-                g_web_conf_dirty = 0;
-                pthread_mutex_lock(&g_snap_lock);
-                g_ffb_conf = g_web_pending_conf;
-                pthread_mutex_unlock(&g_snap_lock);
-                ffb_stamp = ffb_seen = fs;
-                if (active >= 0)
-                    build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
-                probe_log("web: applied spring=%d%% damper=%d%% gain=%d%% road=%d%% safe=%d clutch_hb=%d range=%d\n",
-                          g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.road,
-                          g_ffb_conf.safe_mode, g_ffb_conf.clutch_handbrake, g_ffb_conf.range);
-            }
-            if (g_ctl_changed) {
-                /* The app saved these whole (write + rename): apply them now, and mark them seen so the
-                 * file watcher below doesn't apply them a second time. */
-                g_ctl_changed = 0;
-                conf_stamp = conf_seen = cs;
-                dir_stamp = dir_seen = ds;
-                conf = load_conf(&conf);
-                period = 1000000u / (unsigned)conf.send_hz;
-                load_presets();
-                active = -1;
-            }
-            /* An edited file is read once it has stopped changing for a second, so an FTP upload in
-             * progress is never applied half-written. */
-            if (cs != conf_seen) {
-                conf_seen = cs;
-                conf_seen_at = now;
-            }
-            if (ds != dir_seen) {
-                dir_seen = ds;
-                dir_seen_at = now;
-            }
-            if (fs != ffb_seen) {
-                ffb_seen = fs;
-                ffb_seen_at = now;
-            }
-            if (cs != conf_stamp && now - conf_seen_at >= 1000000u) {
-                conf_stamp = cs;
-                conf = load_conf(&conf);
-                period = 1000000u / (unsigned)conf.send_hz;
-                active = -1;
-            }
-            if (ds != dir_stamp && now - dir_seen_at >= 1000000u) {
-                dir_stamp = ds;
-                load_presets();
-                active = -1;
-            }
-            if (fs != ffb_stamp && now - ffb_seen_at >= 1000000u) {
-                ffb_stamp = fs;
-                load_ffb_conf();
-                if (active >= 0)
-                    build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+            if (cur_cfg_gen != cfg_gen || cur_ffb_gen != ffb_gen) {
+                pthread_mutex_lock(&g_cfg_lock);
+                if (cur_cfg_gen != cfg_gen) {
+                    conf = g_bg_conf;
+                    memcpy(presets, g_bg_presets, sizeof(presets));
+                    npresets = g_bg_npresets;
+                    period = 1000000u / (unsigned)conf.send_hz;
+                    cfg_gen = cur_cfg_gen;
+                    active = -1;
+                }
+                if (cur_ffb_gen != ffb_gen) {
+                    g_ffb_conf = g_bg_ffb_conf;
+                    ffb_gen = cur_ffb_gen;
+                    if (active >= 0 && active < npresets)
+                        build_effective_preset(&presets[active], veh_class, use_veh_range, &eff_preset);
+                }
+                pthread_mutex_unlock(&g_cfg_lock);
             }
             current_title(title, &game_pid);
-            const int want = choose_preset(&conf, title);
+            const int want = choose_preset_from(presets, npresets, &conf, title);
             if (want != active || strcmp(title, shown_title)) {
                 if (want != active)
-                    probe_notify("WheelPad: %s preset%s%s", g_presets[want].name, title[0] ? " for " : "", title);
-                probe_log("game: %s (pid %d), preset %s\n", title[0] ? title : "none", (int)game_pid,
-                          g_presets[want].name);
+                    rt_notify("WheelPad: %s preset%s%s", presets[want].name, title[0] ? " for " : "", title);
+                rt_log("game: %s (pid %d), preset %s\n", title[0] ? title : "none", (int)game_pid,
+                       presets[want].name);
                 active = want;
                 memcpy(shown_title, title, sizeof(shown_title));
-                build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                build_effective_preset(&presets[active], veh_class, use_veh_range, &eff_preset);
             }
             if (now - rate_since >= 1000000u) {
                 rate = (int)((uint64_t)(reports - rate_reports) * 1000000u / (now - rate_since));
@@ -1621,7 +1840,7 @@ static int run(void)
             pthread_mutex_lock(&g_snap_lock);
             g_snap.wheel = g_usb >= 0;
             memcpy(g_snap.title, title, sizeof(g_snap.title));
-            snprintf(g_snap.active, sizeof(g_snap.active), "%s", g_presets[active].name);
+            snprintf(g_snap.active, sizeof(g_snap.active), "%s", active >= 0 ? presets[active].name : "default");
             snprintf(g_snap.mode, sizeof(g_snap.mode), "%s", conf.preset);
             g_snap.reports_per_s = g_usb >= 0 ? rate : 0;
             if (g_usb < 0) {
@@ -1650,9 +1869,7 @@ static int run(void)
                     r2_peak = 0;
                     l2_peak = 0;
                 }
-                pthread_mutex_lock(&g_log_lock);
-                memcpy(g_pending_log, line, sizeof(g_pending_log));
-                pthread_mutex_unlock(&g_log_lock);
+                rt_log("%s", line);
             }
         }
 
@@ -1663,13 +1880,13 @@ static int run(void)
                 next_scan = now + RETRY_MS * 1000u;
             if (rc > 0 && !told_waiting) {
                 told_waiting = 1;
-                probe_notify("WheelPad: waiting for the G29. Switch on PS4, power and USB connected");
+                rt_notify("WheelPad: waiting for the G29. Switch on PS4, power and USB connected");
             } else if (rc < 0 && !told_failed) {
                 told_failed = 1;
-                probe_notify("WheelPad: found the G29 but cannot read it (error %d). Retrying", -rc);
+                rt_notify("WheelPad: found the G29 but cannot read it (error %d). Retrying", -rc);
             } else if (rc == 0) {
                 if (g_pad < 0 && vpad_add() != 0) {
-                    probe_notify("WheelPad: the console refused the virtual DualSense. See wheelpad.txt");
+                    rt_notify("WheelPad: the console refused the virtual DualSense. See wheelpad.txt");
                     return 1;
                 }
                 told_waiting = told_failed = 0;
@@ -1678,12 +1895,13 @@ static int run(void)
                 memset(&tm, 0, sizeof(tm));
                 tm.since = now;
                 ffb_synth_reset(&ffb_synth);
-                build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                if (active >= 0)
+                    build_effective_preset(&presets[active], veh_class, use_veh_range, &eff_preset);
                 ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
                                in.pedal[0], in.pedal[1], in.steer, 0.02f, &ffb_out);
                 g29_ffb_apply_output(&ffb_out, 1);
-                probe_notify("WheelPad FFB %s: G29 connected%s. Press X on the wheel", FFB_VERSION,
-                             g_wheel_pid == G29_PID_PS3 ? " (FFB)" : "");
+                rt_notify("WheelPad FFB %s: G29 connected%s. Press X on the wheel", FFB_VERSION,
+                          g_wheel_pid == G29_PID_PS3 ? " (FFB)" : "");
             }
         }
 
@@ -1696,7 +1914,7 @@ static int run(void)
                 if (!g29_read(r, (size_t)n, &w))
                     continue;
                 if (!reports++)
-                    probe_log("wheel: first report received\n");
+                    rt_log("wheel: first report received\n");
                 tm.reports++;
                 got_wheel = 1;
                 dial_report(&dial, &w);
@@ -1711,11 +1929,11 @@ static int run(void)
                 empty_in_row = got_wheel || n < 0 ? 0 : empty_in_row + 1;
                 if (empty_in_row > 2000) {
                     use_poll = 0;
-                    probe_log("wheel: poll() keeps waking with no report; using 2ms low-latency timer\n");
+                    rt_log("wheel: poll() keeps waking with no report; using 2ms low-latency timer\n");
                 }
             }
             if (n < 0) {
-                probe_log("wheel: lost (error %d) after %u reports\n", n, reports);
+                rt_log("wheel: lost (error %d) after %u reports\n", n, reports);
                 wheel_close(0);
                 memset(&in, 0, sizeof(in)); /* never leave the gas or a button held */
                 in.steer = 32768;
@@ -1732,7 +1950,7 @@ static int run(void)
         if (g_pad >= 0 && lost_at && now - lost_at > KEEP_PAD_MS * 1000u) {
             vpad_remove();
             lost_at = 0;
-            probe_notify("WheelPad: G29 disconnected. Plug it back in to carry on");
+            rt_notify("WheelPad: G29 disconnected. Plug it back in to carry on");
         }
 
         /* Ultra-low-latency DualSense update: runs BEFORE telemetry/FFB and flushes immediately
@@ -1766,16 +1984,16 @@ static int run(void)
                 if (manual_idx < 0) {
                     use_veh_range = tel.valid ? 1 : 0;
                     veh_class = tel.valid ? (tel.in_vehicle ? tel.vclass : VEH_CLASS_FOOT) : VEH_CLASS_SPORTS;
-                    build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
-                    probe_log("ffb: mode -> Auto (GTA VI 24-class)\n");
-                    probe_notify("WheelPad FFB: Auto (GTA VI)");
+                    build_effective_preset(&presets[active], veh_class, use_veh_range, &eff_preset);
+                    rt_log("ffb: mode -> Auto (GTA VI 24-class)\n");
+                    rt_notify("WheelPad FFB: Auto (GTA VI)");
                 } else {
                     veh_class = MANUAL_CYCLE[manual_idx];
                     use_veh_range = 1;
-                    build_effective_preset(&g_presets[active], veh_class, 1, &eff_preset);
+                    build_effective_preset(&presets[active], veh_class, 1, &eff_preset);
                     const veh_profile_t *vp = veh_profile_get(veh_class);
-                    probe_log("ffb: manual class -> %s (%d deg)\n", vp->name, eff_preset.steer_range);
-                    probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
+                    rt_log("ffb: manual class -> %s (%d deg)\n", vp->name, eff_preset.steer_range);
+                    rt_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
                 }
             }
             combo_prev = combo_now;
@@ -1822,7 +2040,7 @@ static int run(void)
                 g_web_snap.wheel_connected = g_usb >= 0;
                 g_web_snap.ffb_native = (g_usb >= 0 && g_wheel_pid == G29_PID_PS3);
                 memcpy(g_web_snap.title, title, sizeof(g_web_snap.title));
-                snprintf(g_web_snap.preset, sizeof(g_web_snap.preset), "%s", active >= 0 ? g_presets[active].name : "default");
+                snprintf(g_web_snap.preset, sizeof(g_web_snap.preset), "%s", active >= 0 ? presets[active].name : "default");
                 snprintf(g_web_snap.veh_name, sizeof(g_web_snap.veh_name), "%s", vp->name);
                 g_web_snap.manual_mode = manual_idx >= 0;
                 g_web_snap.foot_yielding = foot_yielding;
@@ -1870,10 +2088,10 @@ static int run(void)
             } else {
                 tm.send_errors++;
                 if (++send_errors == 1)
-                    probe_log("pad: HID_INSERT_DATA error %d\n", -rc);
+                    rt_log("pad: HID_INSERT_DATA error %d\n", -rc);
                 else if (send_errors >= MAX_ERRORS) {
-                    probe_notify("WheelPad: the console stopped accepting input (error %d). Send the payload again",
-                                 -rc);
+                    rt_notify("WheelPad: the console stopped accepting input (error %d). Send the payload again",
+                              -rc);
                     return 1;
                 }
             }
@@ -1890,13 +2108,15 @@ static int run(void)
             }
 
             if (manual_idx >= 0) {
+                tel_lost_since = 0;
                 const veh_class_t mcls = MANUAL_CYCLE[manual_idx];
                 if (veh_class != mcls || !use_veh_range) {
                     veh_class = mcls;
                     use_veh_range = 1;
-                    build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                    build_effective_preset(&presets[active], veh_class, use_veh_range, &eff_preset);
                 }
             } else if (tel.valid) {
+                tel_lost_since = 0;
                 const veh_class_t target = tel.in_vehicle ? tel.vclass : VEH_CLASS_FOOT;
                 if (target != cand_class) {
                     cand_class = target;
@@ -1904,21 +2124,27 @@ static int run(void)
                 } else if ((target != veh_class || !use_veh_range) && now - cand_since >= 350000u) {
                     veh_class = target;
                     use_veh_range = 1;
-                    build_effective_preset(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                    build_effective_preset(&presets[active], veh_class, use_veh_range, &eff_preset);
                     const veh_profile_t *vp = veh_profile_get(veh_class);
-                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d gas_c=%d brk_c=%d%s)\n",
-                              vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range,
-                              eff_preset.gas_curve, eff_preset.brake_curve,
-                              (!tel.in_vehicle && g_ffb_conf.foot_yield) ? ", yielding to DualSense" : "");
+                    rt_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d gas_c=%d brk_c=%d%s)\n",
+                           vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range,
+                           eff_preset.gas_curve, eff_preset.brake_curve,
+                           (!tel.in_vehicle && g_ffb_conf.foot_yield) ? ", yielding to DualSense" : "");
                     if (tel.in_vehicle)
-                        probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
+                        rt_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
                     else if (g_ffb_conf.foot_yield)
-                        probe_notify("WheelPad FFB: On Foot (DualSense priority)");
+                        rt_notify("WheelPad FFB: On Foot (DualSense priority)");
                 }
             } else if (use_veh_range) {
-                use_veh_range = 0;
-                veh_class = VEH_CLASS_SPORTS;
-                build_effective_preset(&g_presets[active], veh_class, 0, &eff_preset);
+                /* Debounce transient loading-screen / mdbg_copyout dips before resetting range */
+                if (!tel_lost_since)
+                    tel_lost_since = now;
+                else if (now - tel_lost_since >= TEL_LOST_DEBOUNCE_US) {
+                    tel_lost_since = 0;
+                    use_veh_range = 0;
+                    veh_class = VEH_CLASS_SPORTS;
+                    build_effective_preset(&presets[active], veh_class, 0, &eff_preset);
+                }
             }
         }
 
@@ -1952,14 +2178,14 @@ static int run(void)
                 tm.idle_wakes++;
             if (pr < 0 && errno != EINTR) {
                 use_poll = 0;
-                probe_log("wheel: poll() error %d; using the timer instead\n", errno);
+                rt_log("wheel: poll() error %d; using the timer instead\n", errno);
             }
         } else {
             nanosleep(&ts, NULL);
             tm.wakes++;
         }
     }
-    probe_log("done: %u wheel reports\n", reports);
+    rt_log("done: %u wheel reports\n", reports);
     return 0;
 }
 
@@ -1975,6 +2201,7 @@ int main(void)
     signal(SIGPIPE, SIG_IGN);
     probe_raise_rights();
     install_files();
+    bg_init_config();
 
     pthread_t tid, ctl_tid, web_tid;
     const int have_thread = pthread_create(&tid, NULL, title_thread, NULL) == 0;
@@ -1994,7 +2221,7 @@ int main(void)
     else
         rc = run();
 
-    g_quit = 1;
+    atomic_store_explicit(&g_quit, 1, memory_order_relaxed);
     vpad_remove();
     wheel_close(1);
     if (g_hid >= 0)
@@ -2005,6 +2232,7 @@ int main(void)
         pthread_join(ctl_tid, NULL);
     if (have_web)
         pthread_join(web_tid, NULL);
+    drain_rt_messages();
     probe_notify("WheelPad: stopped%s", rc ? " after an error. Log: /data/wheelprobe/wheelpad.txt" : ", wheel handed back");
     unlink(STOP_FILE);
     unlink(PID_FILE);

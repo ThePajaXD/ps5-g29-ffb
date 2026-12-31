@@ -2,6 +2,14 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.4.1] - 2026-12-31
+
+### Stability, Real-Time Isolation & 24V 3A Hardware Protection
+- **100% Zero-FS / Zero-`fsync` Real-Time Loop (`wheelpad.c`, `probe_common.c`):** Moved all config/preset/stop-file watching (`stat`/`opendir`/`fopen`) and async log/notification draining onto the background `title_thread` via atomic generation counters and lock-protected ring buffers, plus automatic `512 KiB` log rotation (`wheelpad.txt.old`).
+- **Priority + Latest-Wins USB Interrupt OUT Queue:** Separated critical motor/range commands (`range`, `spring`, `damper`, `stop`) from latest-wins `const_force` and `leds` slots so 100 Hz FFB updates never starve or drop critical packets.
+- **1:1 Steering Range & Telemetry Dropout Debounce:** Fixed double-scaling when manual `range` overrides preset `steer_range`, added `1000 ms` debounce on transient `tel.valid` dips (loading screens), and added 3×3 orthonormal-basis validation in `gta6_telemetry.c` to reject mismatched game builds cleanly.
+- **Cockpit `:26452` Safety & Hardening (`wheelpad_web.c`):** Added same-origin CSRF check on `POST /api/config`, removed wildcard CORS on config mutations, required explicit `confirm_unsafe=1` (with browser warning modal) to turn `safe_mode` OFF, escaped JSON strings, shortened socket timeout to `500 ms`, made `ffb.conf` migration atomic, and added loopback `STOP` in `replace_running_copy()`.
+
 ## [0.4.0] - 2026-12-31
 
 ### Live Web Cockpit, Clutch Handbrake & Multi-Game Racing Presets

@@ -56,7 +56,7 @@ static const char WEB_HTML[] =
     "<div class='row'><label>Piso / Baches</label><input id='c_road' type='range' min='0' max='100' oninput='ui()'><span class='val' id='v_road'>50%</span></div>"
     "<div class='row'><label>Rango Manual (0=Auto)</label><input id='c_range' type='range' min='0' max='900' step='10' oninput='ui()'><span class='val' id='v_range'>Auto</span></div>"
     "<div class='togs'>"
-    "<label class='tog'><span>Proteccion Motor 24V 3A</span><input id='c_safe_mode' type='checkbox' onchange='save()'></label>"
+    "<label class='tog'><span>Proteccion Motor 24V 3A</span><input id='c_safe_mode' type='checkbox' onchange='toggleSafe()'></label>"
     "<label class='tog'><span>Embrague = Freno Mano R1</span><input id='c_clutch_handbrake' type='checkbox' onchange='save()'></label>"
     "<label class='tog'><span>Prioridad DualSense a Pie</span><input id='c_foot_yield' type='checkbox' onchange='save()'></label>"
     "<label class='tog'><span>Auto 24 Clases GTA VI</span><input id='c_auto_vehicle' type='checkbox' onchange='save()'></label>"
@@ -64,17 +64,19 @@ static const char WEB_HTML[] =
     "<label class='tog'><span>Efectos Dinamicos</span><input id='c_effects' type='checkbox' onchange='save()'></label>"
     "<label class='tog'><span>Invertir FFB</span><input id='c_invert_ffb' type='checkbox' onchange='save()'></label>"
     "</div></div></div><script>"
-    "let init=0,tm=0;const $=id=>document.getElementById(id);"
+    "let init=0,tm=0,unsafeOk=0;const $=id=>document.getElementById(id);"
+    "function toggleSafe(){if(!$('c_safe_mode').checked){if(!confirm('Desactivar safe_mode aumenta corriente del motor (riesgo con fuente 24V 3A / G29 reparado). Continuar?')){$('c_safe_mode').checked=true;return;}unsafeOk=1;}else{unsafeOk=0;}save();}"
     "function ui(){['spring','damper','gain','road'].forEach(k=>$('v_'+k).textContent=$('c_'+k).value+'%');"
     "const r=+$('c_range').value;$('v_range').textContent=r?r+'\\u00b0':'Auto';clearTimeout(tm);tm=setTimeout(save,180);}"
-    "function preset(sp,dp,gn,rd,sf,ch){$('c_spring').value=sp;$('c_damper').value=dp;$('c_gain').value=gn;$('c_road').value=rd;$('c_safe_mode').checked=!!sf;$('c_clutch_handbrake').checked=!!ch;ui();}"
+    "function preset(sp,dp,gn,rd,sf,ch){$('c_spring').value=sp;$('c_damper').value=dp;$('c_gain').value=gn;$('c_road').value=rd;$('c_safe_mode').checked=!!sf;$('c_clutch_handbrake').checked=!!ch;if(sf)unsafeOk=0;ui();}"
     "function loadCfg(c){['spring','damper','gain','road','range'].forEach(k=>$('c_'+k).value=c[k]);"
     "['safe_mode','clutch_handbrake','foot_yield','auto_vehicle','leds','effects','invert_ffb'].forEach(k=>$('c_'+k).checked=!!c[k]);"
     "['spring','damper','gain','road'].forEach(k=>$('v_'+k).textContent=c[k]+'%');$('v_range').textContent=c.range?c.range+'\\u00b0':'Auto';}"
     "async function save(){const p=new URLSearchParams();"
     "['spring','damper','gain','road','range'].forEach(k=>p.set(k,$('c_'+k).value));"
     "['safe_mode','clutch_handbrake','foot_yield','auto_vehicle','leds','effects','invert_ffb'].forEach(k=>p.set(k,$('c_'+k).checked?1:0));"
-    "try{const r=await fetch('/api/config',{method:'POST',body:p.toString()});if(r.ok){$('msg').textContent='Guardado y aplicado en PS5';setTimeout(()=>$('msg').textContent='',1800);}}catch(e){$('msg').textContent='Error de conexion';}}"
+    "if(!$('c_safe_mode').checked&&unsafeOk)p.set('confirm_unsafe','1');"
+    "try{const r=await fetch('/api/config',{method:'POST',body:p.toString()});if(r.ok){$('msg').textContent='Guardado y aplicado en PS5';setTimeout(()=>$('msg').textContent='',1800);}else{$('msg').textContent='Cambio rechazado (safe_mode protegido)';}}catch(e){$('msg').textContent='Error de conexion';}}"
     "async function poll(){try{const d=await (await fetch('/api/status')).json();"
     "$('ver').textContent='v'+d.version;$('st').textContent=d.wheel?(d.ffb_native?'G29 FFB':'G29 PS4'):'Sin G29';"
     "$('st').className='pill '+(d.wheel?'ok':'er');$('sf').textContent=d.conf.safe_mode?'24V 3A Safe':'Safe OFF';$('sf').className='pill '+(d.conf.safe_mode?'ok':'wn');"
@@ -94,18 +96,37 @@ static int clamp_i(int v, int lo, int hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static size_t send_response(char *out, size_t cap, const char *status, const char *ctype, const char *body,
-                            size_t body_len)
+static void json_escape(const char *src, char *dst, size_t cap)
 {
+    if (!cap)
+        return;
+    size_t j = 0;
+    for (size_t i = 0; src && src[i] && j + 1 < cap; i++) {
+        const unsigned char ch = (unsigned char)src[i];
+        if (ch == '"' || ch == '\\') {
+            if (j + 2 >= cap)
+                break;
+            dst[j++] = '\\';
+            dst[j++] = (char)ch;
+        } else if (ch >= 0x20) {
+            dst[j++] = (char)ch;
+        }
+    }
+    dst[j] = 0;
+}
+
+static size_t send_response(char *out, size_t cap, const char *status, const char *ctype, const char *body,
+                            size_t body_len, int allow_cors)
+{
+    const char *cors = allow_cors ? "Access-Control-Allow-Origin: *\r\n" : "";
     const int n = snprintf(out, cap,
                            "HTTP/1.1 %s\r\n"
                            "Content-Type: %s\r\n"
                            "Content-Length: %zu\r\n"
-                           "Access-Control-Allow-Origin: *\r\n"
-                           "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                           "%s"
                            "Cache-Control: no-store\r\n"
                            "Connection: close\r\n\r\n",
-                           status, ctype, body_len);
+                           status, ctype, body_len, cors);
     if (n < 0 || (size_t)n >= cap)
         return cap ? cap - 1 : 0;
     size_t hdr_len = (size_t)n;
@@ -119,9 +140,60 @@ static size_t send_response(char *out, size_t cap, const char *status, const cha
     return hdr_len + copy;
 }
 
+/* Reject cross-site browser POSTs: if Origin is present, its host[:port] must match Host. */
+static int request_origin_ok(const char *req, size_t hdr_len)
+{
+    char host[128] = {0};
+    char origin[192] = {0};
+    size_t pos = 0;
+    while (pos < hdr_len) {
+        size_t end = pos;
+        while (end < hdr_len && req[end] != '\r' && req[end] != '\n')
+            end++;
+        const size_t line_len = end - pos;
+        if (line_len > 5 && !strncasecmp(req + pos, "Host:", 5)) {
+            size_t s = pos + 5;
+            while (s < end && (req[s] == ' ' || req[s] == '\t'))
+                s++;
+            size_t l = end - s;
+            if (l >= sizeof(host))
+                l = sizeof(host) - 1;
+            memcpy(host, req + s, l);
+            host[l] = 0;
+        } else if (line_len > 7 && !strncasecmp(req + pos, "Origin:", 7)) {
+            size_t s = pos + 7;
+            while (s < end && (req[s] == ' ' || req[s] == '\t'))
+                s++;
+            size_t l = end - s;
+            if (l >= sizeof(origin))
+                l = sizeof(origin) - 1;
+            memcpy(origin, req + s, l);
+            origin[l] = 0;
+        }
+        pos = end;
+        while (pos < hdr_len && (req[pos] == '\r' || req[pos] == '\n'))
+            pos++;
+    }
+    if (!origin[0])
+        return 1; /* non-browser / curl / same-origin without Origin header */
+    const char *scheme = strstr(origin, "://");
+    const char *orig_host = scheme ? scheme + 3 : origin;
+    size_t ohl = 0;
+    while (orig_host[ohl] && orig_host[ohl] != '/')
+        ohl++;
+    if (!host[0])
+        return 0;
+    return strlen(host) == ohl && !strncasecmp(host, orig_host, ohl);
+}
+
 static size_t format_status_json(const ffb_web_snap_t *s, char *buf, size_t cap)
 {
     const ffb_conf_t *c = &s->conf;
+    char ver[32], title[32], preset[48], veh[48];
+    json_escape(s->version[0] ? s->version : "0.4.1", ver, sizeof(ver));
+    json_escape(s->title, title, sizeof(title));
+    json_escape(s->preset, preset, sizeof(preset));
+    json_escape(s->veh_name[0] ? s->veh_name : "Unknown", veh, sizeof(veh));
     const int n = snprintf(
         buf, cap,
         "{\"version\":\"%s\",\"wheel\":%d,\"ffb_native\":%d,\"title\":\"%s\",\"preset\":\"%s\","
@@ -133,8 +205,8 @@ static size_t format_status_json(const ffb_web_snap_t *s, char *buf, size_t cap)
         "\"tx_ok\":%u,\"conf\":{\"spring\":%d,\"damper\":%d,\"gain\":%d,\"road\":%d,\"safe_mode\":%d,"
         "\"effects\":%d,\"auto_vehicle\":%d,\"range\":%d,\"leds\":%d,\"invert_ffb\":%d,"
         "\"foot_yield\":%d,\"clutch_handbrake\":%d}}",
-        s->version[0] ? s->version : "0.4.0", s->wheel_connected, s->ffb_native, s->title, s->preset,
-        s->veh_name[0] ? s->veh_name : "Unknown", s->manual_mode, s->foot_yielding, s->tel_valid, s->in_vehicle,
+        ver, s->wheel_connected, s->ffb_native, title, preset,
+        veh, s->manual_mode, s->foot_yielding, s->tel_valid, s->in_vehicle,
         s->model_hash, s->speed_kmh, s->a_fwd, s->a_lat, s->a_up, s->steer_deg, s->gas_pct, s->brake_pct,
         s->clutch_pct, s->r2, s->l2, s->handbrake_on, s->range_deg, s->spring_pct, s->damper_pct, s->const_pct,
         s->thermal_pct, (unsigned)s->led_mask, s->reports_per_s, s->lag_avg_ms, s->lag_max_ms, s->tx_ok,
@@ -143,9 +215,12 @@ static size_t format_status_json(const ffb_web_snap_t *s, char *buf, size_t cap)
     return (n > 0 && (size_t)n < cap) ? (size_t)n : (cap ? cap - 1 : 0);
 }
 
-static void apply_kv_to_conf(const char *k, int val, ffb_conf_t *c)
+static void apply_kv_to_conf(const char *k, int val, ffb_conf_t *c, int *confirm_unsafe)
 {
-    if (!strcmp(k, "spring"))
+    if (!strcmp(k, "confirm_unsafe")) {
+        if (confirm_unsafe && val != 0)
+            *confirm_unsafe = 1;
+    } else if (!strcmp(k, "spring"))
         c->spring = clamp_i(val, 0, 100);
     else if (!strcmp(k, "damper"))
         c->damper = clamp_i(val, 0, 100);
@@ -171,7 +246,7 @@ static void apply_kv_to_conf(const char *k, int val, ffb_conf_t *c)
         c->clutch_handbrake = val ? 1 : 0;
 }
 
-static int parse_form_body(const char *body, size_t len, ffb_conf_t *c)
+static int parse_form_body(const char *body, size_t len, ffb_conf_t *c, int *confirm_unsafe)
 {
     int count = 0;
     size_t i = 0;
@@ -200,7 +275,7 @@ static int parse_form_body(const char *body, size_t len, ffb_conf_t *c)
         char *end = NULL;
         long lv = strtol(v, &end, 10);
         if (end && end != v) {
-            apply_kv_to_conf(k, (int)lv, c);
+            apply_kv_to_conf(k, (int)lv, c, confirm_unsafe);
             count++;
         }
     }
@@ -211,7 +286,7 @@ size_t wheelpad_web_handle(const char *req, size_t req_len, const ffb_web_snap_t
                            web_apply_conf_fn apply_conf, void *ctx, char *out, size_t out_cap)
 {
     if (!req || req_len < 10 || !snap || !out || out_cap < 128)
-        return send_response(out, out_cap, "400 Bad Request", "text/plain", "bad request\n", 12);
+        return send_response(out, out_cap, "400 Bad Request", "text/plain", "bad request\n", 12, 0);
 
     /* Parse request line: METHOD PATH HTTP/... */
     char method[8] = {0}, path[64] = {0};
@@ -226,15 +301,15 @@ size_t wheelpad_web_handle(const char *req, size_t req_len, const ffb_web_snap_t
         path[pl++] = req[p++];
 
     if (!strcmp(method, "OPTIONS"))
-        return send_response(out, out_cap, "204 No Content", "text/plain", "", 0);
+        return send_response(out, out_cap, "204 No Content", "text/plain", "", 0, 0);
 
     if (!strcmp(method, "GET") && (!strcmp(path, "/") || !strcmp(path, "/index.html")))
-        return send_response(out, out_cap, "200 OK", "text/html; charset=utf-8", WEB_HTML, sizeof(WEB_HTML) - 1);
+        return send_response(out, out_cap, "200 OK", "text/html; charset=utf-8", WEB_HTML, sizeof(WEB_HTML) - 1, 0);
 
     if (!strcmp(method, "GET") && !strcmp(path, "/api/status")) {
         char json[1536];
         const size_t n = format_status_json(snap, json, sizeof(json));
-        return send_response(out, out_cap, "200 OK", "application/json", json, n);
+        return send_response(out, out_cap, "200 OK", "application/json", json, n, 1);
     }
 
     if (!strcmp(method, "POST") && !strcmp(path, "/api/config")) {
@@ -246,19 +321,26 @@ size_t wheelpad_web_handle(const char *req, size_t req_len, const ffb_web_snap_t
             }
         }
         if (!hdr_end)
-            return send_response(out, out_cap, "400 Bad Request", "application/json", "{\"ok\":0,\"err\":\"no body\"}", 24);
+            return send_response(out, out_cap, "400 Bad Request", "application/json", "{\"ok\":0,\"err\":\"no body\"}", 24, 0);
+        if (!request_origin_ok(req, (size_t)(hdr_end - req)))
+            return send_response(out, out_cap, "403 Forbidden", "application/json", "{\"ok\":0,\"err\":\"origin\"}", 23, 0);
         const size_t body_len = req_len - (size_t)(hdr_end - req);
         ffb_conf_t updated = snap->conf;
-        if (parse_form_body(hdr_end, body_len, &updated) <= 0)
-            return send_response(out, out_cap, "400 Bad Request", "application/json", "{\"ok\":0,\"err\":\"empty\"}", 22);
+        int confirm_unsafe = 0;
+        if (parse_form_body(hdr_end, body_len, &updated, &confirm_unsafe) <= 0)
+            return send_response(out, out_cap, "400 Bad Request", "application/json", "{\"ok\":0,\"err\":\"empty\"}", 22, 0);
+        /* Protect 24V 3A / repaired G29 hardware: turning safe_mode OFF requires explicit confirm_unsafe=1. */
+        if (snap->conf.safe_mode && !updated.safe_mode && !confirm_unsafe)
+            return send_response(out, out_cap, "400 Bad Request", "application/json",
+                                 "{\"ok\":0,\"err\":\"confirm_unsafe\"}", 31, 0);
         if (apply_conf && apply_conf(ctx, &updated) != 0)
-            return send_response(out, out_cap, "500 Internal Server Error", "application/json", "{\"ok\":0,\"err\":\"save\"}", 21);
+            return send_response(out, out_cap, "500 Internal Server Error", "application/json", "{\"ok\":0,\"err\":\"save\"}", 21, 0);
         ffb_web_snap_t next = *snap;
         next.conf = updated;
         char json[1536];
         const size_t n = format_status_json(&next, json, sizeof(json));
-        return send_response(out, out_cap, "200 OK", "application/json", json, n);
+        return send_response(out, out_cap, "200 OK", "application/json", json, n, 0);
     }
 
-    return send_response(out, out_cap, "404 Not Found", "text/plain", "not found\n", 10);
+    return send_response(out, out_cap, "404 Not Found", "text/plain", "not found\n", 10, 0);
 }

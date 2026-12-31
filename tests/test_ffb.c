@@ -283,11 +283,31 @@ static void test_web_dashboard(void)
     assert(n > 100 && strstr(resp, "\"veh_name\":\"Super\"") && strstr(resp, "\"clutch_handbrake\":1"));
 
     ffb_conf_t saved = FFB_CONF_DEFAULT;
-    const char *req_post = "POST /api/config HTTP/1.1\r\nContent-Length: 42\r\n\r\n"
+    const char *req_post = "POST /api/config HTTP/1.1\r\nHost: 10.30.172.188:26452\r\n"
+                           "Origin: http://10.30.172.188:26452\r\nContent-Length: 42\r\n\r\n"
                            "spring=34&damper=14&gain=58&clutch_handbrake=0";
     n = wheelpad_web_handle(req_post, strlen(req_post), &snap, mock_apply_conf, &saved, resp, sizeof(resp));
-    assert(n > 100 && strstr(resp, "200 OK") && saved.spring == 34 && saved.damper == 14 &&
-           saved.gain == 58 && saved.clutch_handbrake == 0 && saved.safe_mode == 1);
+    assert(n > 100 && strstr(resp, "200 OK") && strstr(resp, "Access-Control-Allow-Origin") == NULL &&
+           saved.spring == 34 && saved.damper == 14 && saved.gain == 58 &&
+           saved.clutch_handbrake == 0 && saved.safe_mode == 1);
+
+    /* Disabling safe_mode without confirm_unsafe=1 must be rejected (24V 3A protection) */
+    const char *req_unsafe = "POST /api/config HTTP/1.1\r\nHost: ps5:26452\r\nContent-Length: 22\r\n\r\n"
+                             "safe_mode=0&spring=100";
+    n = wheelpad_web_handle(req_unsafe, strlen(req_unsafe), &snap, mock_apply_conf, &saved, resp, sizeof(resp));
+    assert(strstr(resp, "400 Bad Request") && strstr(resp, "confirm_unsafe") && saved.safe_mode == 1);
+
+    /* Disabling safe_mode WITH confirm_unsafe=1 is accepted */
+    const char *req_unsafe_ok = "POST /api/config HTTP/1.1\r\nHost: ps5:26452\r\nContent-Length: 28\r\n\r\n"
+                                "safe_mode=0&confirm_unsafe=1";
+    n = wheelpad_web_handle(req_unsafe_ok, strlen(req_unsafe_ok), &snap, mock_apply_conf, &saved, resp, sizeof(resp));
+    assert(strstr(resp, "200 OK") && saved.safe_mode == 0);
+
+    /* Cross-origin browser POST must be rejected with 403 Forbidden */
+    const char *req_csrf = "POST /api/config HTTP/1.1\r\nHost: 10.30.172.188:26452\r\n"
+                           "Origin: http://evil.example\r\nContent-Length: 9\r\n\r\nspring=99";
+    n = wheelpad_web_handle(req_csrf, strlen(req_csrf), &snap, mock_apply_conf, &saved, resp, sizeof(resp));
+    assert(strstr(resp, "403 Forbidden") != NULL);
 
     const char *req_404 = "GET /nope HTTP/1.1\r\nHost: ps5\r\n\r\n";
     n = wheelpad_web_handle(req_404, strlen(req_404), &snap, NULL, NULL, resp, sizeof(resp));
