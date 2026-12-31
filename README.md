@@ -12,19 +12,23 @@ Built on top of [Shadow1363/WheelSupport](https://github.com/Shadow1363/WheelSup
   - Automatically switches Logitech G29 from PS4 (`0xc260`) or PS3 compat (`0xc294`) to native FFB mode (`0xc24f`).
   - Dual-endpoint FreeBSD USB (`EP 0x81` IN + queued non-blocking `EP 0x01` OUT) keeping `125 Hz` virtual DualSense latency at `~0.1 ms` with `0` send errors.
   - Real hardware lock-to-lock end-stops (`40°–900°`), autocenter spring, hydraulic damper (`Slot 1`), directional constant-force motor (`Slot 0`), and 5-LED RPM/speed shift bar.
-- **Automatic Per-Vehicle Modes & 6-DOF Telemetry (GTA VI `PPSA38500 01.002.001`):**
-  - Purely read-only (`mdbg_copyout`) via the game's ped-to-vehicle ECS lookup and `327`-model vehicle class table.
-  - Automatically adapts physical steering lock, FFB weight, wave/bump response, and paddle bindings whenever you change vehicles:
+- **Full 24-Class Automatic Vehicle Physics & Pedal Tuning (GTA VI `PPSA38500 01.002.001`):**
+  - Purely read-only (`mdbg_copyout`) via the game's ped-to-vehicle ECS lookup and `327`-model table.
+  - Individually tunes lock-to-lock angle, steering linearity, throttle & brake progression (`gas_curve`, `brake_curve`, `3%` resting deadzone), caster return, parked vs. rolling hydraulic damper, SAT weight, understeer drop-off, suspension road feel, and top-speed-scaled tachometer LEDs for all 24 classes:
 
-| Mode | GTA VI Classes | Physical Lock | Steering Curve | Special Controls |
-|---|---|---:|---:|---|
-| **On Foot** | Walking / Swimming | `180°` | `100%` | `foot_yield=1` -> DualSense 100% |
-| **Sport / Super** | Super, Sports, Classics, Muscle, Coupes, Emergency | `240°` (`±120°`) | `95%` | Paddles = `L1 / R1` |
-| **Car / SUV** | Sedans, Compacts, SUVs, Pickups, Off-Road, Vans | `270°` (`±135°`) | `100%` | Paddles = `L1 / R1` |
-| **Heavy / Truck** | Trucks, Buses, Military, Industrial, Utility, Trailers, Trains | `360°` (`±180°`) | `105%` | Paddles = `L1 / R1` |
-| **Motorcycle** | Motorcycles, Bicycles | `90°` (`±45°`) | `85%` | Paddles = Lean / Wheelie (`LS Up/Down`), Wheel `L2/R2` = `L1/R1` |
-| **Boat / Jet Ski** | Boats (incl. Jet Skis) | `120°` (`±60°`) | `90%` | Amplified wave FFB + Paddles = Trim (`LS Up/Down`) |
-| **Aircraft** | Helicopters, Planes | `150°` (`±75°`) | `95%` | Paddles = Pitch (`LS Up/Down`), Wheel `L2/R2` = Rudder (`L1/R1`) |
+| GTA VI Class | Lock (`°`) | Gas / Brake Curve | Damper (Park -> Roll) | Personality & Controls |
+|---|---:|---:|---:|---|
+| **Super** | `220°` | `128 / 84` | `32% -> 12%` | Track-stiff suspension, sharp ceramic brake bite, fine throttle |
+| **Sports / Emergency** | `240°` | `122 / 86` | `30% -> 12%` | Crisp pursuit/sport rack, lively SAT & understeer |
+| **Muscle / Coupes** | `250°` | `135 / 92` | `36% -> 14%` | Heavy V8 front weight, progressive RWD throttle to tame wheelspin |
+| **Sports Classics / Sedans** | `270°` | `105–125 / 92` | `26–36% -> 12–15%` | Plush comfort vs vintage mechanical rack |
+| **Compacts** | `220°` | `100 / 88` | `20% -> 10%` | Feather-light agile city car |
+| **SUVs / Pickups / Off-Road** | `260°–300°` | `104–112 / 94–98` | `32–36% -> 15–16%` | Amplified off-road rut/rock suspension detail |
+| **Vans / Utility / Military** | `300°–340°` | `92–96 / 100–104` | `36–46% -> 17–22%` | Low-end torque & heavier steering rack |
+| **Trucks / Buses / Industrial** | `360°–400°` | `88–90 / 105–110` | `48% -> 22–24%` | Heavy rig scrub, gradual air-brakes |
+| **Motorcycles / Bicycles** | `90° / 80°` | `122 / 88` (`85` bike) | `12–20% -> 8–10%` | Real `±45°` handlebars (zero double-turn) + Paddles = Lean/Wheelie |
+| **Boats / Jet Skis** | `115°` | `95 / 95` | `24% -> 14%` | Direct jet thrust + amplified wave chop + Paddles = Trim |
+| **Helicopters / Planes** | `140° / 160°` | `95 / 92–95` | `22–24% -> 16–18%` | Centered cyclic/yoke + Paddles = Pitch, Wheel `L2/R2` = Rudder |
 
 - **On-the-Fly Manual Override (Works in Any PS5 Game):**
   - Press **`Plus + Minus`** together on the G29 to cycle `Auto (GTA VI)` -> `Car` -> `Heavy/SUV` -> `Motorcycle` -> `Boat/JetSki` -> `Aircraft` -> `Auto` with an on-screen PS5 notification.

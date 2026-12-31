@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.2.5"
+#define FFB_VERSION "0.3.0"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -1327,16 +1327,22 @@ static int run(void)
     ffb_output_t ffb_out;
     memset(&ffb_out, 0, sizeof(ffb_out));
 
-    int manual_mode = -1; /* -1 = Auto (GTA VI telemetry), 1..5 = manual vehicle mode */
-    veh_mode_t veh_mode = VEH_MODE_CAR;
-    veh_mode_t cand_mode = VEH_MODE_CAR;
+    /* Representative quick-cycle list for manual Plus + Minus override */
+    static const veh_class_t MANUAL_CYCLE[] = {
+        VEH_CLASS_SUPER, VEH_CLASS_MUSCLE, VEH_CLASS_SEDANS, VEH_CLASS_OFFROAD,
+        VEH_CLASS_TRUCKS, VEH_CLASS_MOTORCYCLES, VEH_CLASS_BOATS, VEH_CLASS_PLANES,
+    };
+    const int manual_cycle_n = (int)(sizeof(MANUAL_CYCLE) / sizeof(MANUAL_CYCLE[0]));
+    int manual_idx = -1; /* -1 = Auto (all 24 GTA VI classes live), 0..7 = manual quick-cycle */
+    veh_class_t veh_class = VEH_CLASS_SPORTS;
+    veh_class_t cand_class = VEH_CLASS_SPORTS;
     uint64_t cand_since = 0;
     int combo_prev = 0;
     int use_veh_range = 0;
     int foot_yielding = 0;
     int yield_neutral_sent = 0;
     uint32_t yield_last_btns = 0;
-    uint8_t r2_peak = 0;
+    uint8_t r2_peak = 0, l2_peak = 0;
     uint64_t login_grace_until = 0;
     wheel_preset eff_preset;
     memset(&eff_preset, 0, sizeof(eff_preset));
@@ -1420,7 +1426,7 @@ static int run(void)
                           g_presets[want].name);
                 active = want;
                 memcpy(shown_title, title, sizeof(shown_title));
-                veh_apply_preset_overrides(&g_presets[active], veh_mode, use_veh_range, &eff_preset);
+                veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
             }
             if (now - rate_since >= 1000000u) {
                 rate = (int)((uint64_t)(reports - rate_reports) * 1000000u / (now - rate_since));
@@ -1442,16 +1448,17 @@ static int run(void)
             if (g_usb >= 0 && now - tm.since >= STATS_MS * 1000u) {
                 timing_log(&tm, now, use_poll, conf.send_hz);
                 if (g_wheel_pid == G29_PID_PS3) {
-                    const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: mode=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) susp=(%.2f,%.2f) r2max=%u range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
-                              vp->name, manual_mode < 0 ? "auto" : "manual",
+                    const veh_profile_t *vp = veh_profile_get(veh_class);
+                    probe_log("ffb: cls=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) susp=(%.2f,%.2f) ped=(%u,%u) range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
+                              vp->name, manual_idx < 0 ? "auto" : "manual",
                               foot_yielding ? ",yield" : "",
                               tel.valid ? (tel.in_vehicle ? "veh" : "foot") : "off",
                               tel.model_hash, tel.speed_mps * 3.6f, tel.a_fwd, tel.a_lat, tel.a_up,
-                              tel.roll_rate, tel.pitch_rate, (unsigned)r2_peak,
+                              tel.roll_rate, tel.pitch_rate, (unsigned)r2_peak, (unsigned)l2_peak,
                               ffb_out.range_deg, ffb_out.spring_pct, ffb_out.damper_pct,
                               ffb_out.const_force, g_ffb_tx_ok);
                     r2_peak = 0;
+                    l2_peak = 0;
                 }
             }
         }
@@ -1478,9 +1485,9 @@ static int run(void)
                 memset(&tm, 0, sizeof(tm));
                 tm.since = now;
                 ffb_synth_reset(&ffb_synth);
-                veh_apply_preset_overrides(&g_presets[active], veh_mode, use_veh_range, &eff_preset);
-                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_mode, eff_preset.steer_range, &tel,
-                               in.pedal[0], in.steer, 0.02f, &ffb_out);
+                veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
+                               in.pedal[0], in.pedal[1], in.steer, 0.02f, &ffb_out);
                 g29_ffb_apply_output(&ffb_out, 1);
                 probe_notify("WheelPad FFB %s: G29 connected%s. Press X on the wheel", FFB_VERSION,
                              g_wheel_pid == G29_PID_PS3 ? " (FFB)" : "");
@@ -1544,27 +1551,29 @@ static int run(void)
                 (void)gta6_tel_poll(&tel_ctx, game_pid, now, &tel);
             } else {
                 memset(&tel, 0, sizeof(tel));
-                tel.mode = VEH_MODE_CAR;
+                tel.vclass = VEH_CLASS_SPORTS;
             }
 
-            if (manual_mode >= 0) {
-                if (veh_mode != (veh_mode_t)manual_mode || !use_veh_range) {
-                    veh_mode = (veh_mode_t)manual_mode;
+            if (manual_idx >= 0) {
+                const veh_class_t mcls = MANUAL_CYCLE[manual_idx];
+                if (veh_class != mcls || !use_veh_range) {
+                    veh_class = mcls;
                     use_veh_range = 1;
-                    veh_apply_preset_overrides(&g_presets[active], veh_mode, use_veh_range, &eff_preset);
+                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
                 }
             } else if (tel.valid) {
-                const veh_mode_t target = tel.in_vehicle ? tel.mode : VEH_MODE_FOOT;
-                if (target != cand_mode) {
-                    cand_mode = target;
+                const veh_class_t target = tel.in_vehicle ? tel.vclass : VEH_CLASS_FOOT;
+                if (target != cand_class) {
+                    cand_class = target;
                     cand_since = now;
-                } else if ((target != veh_mode || !use_veh_range) && now - cand_since >= 350000u) {
-                    veh_mode = target;
+                } else if ((target != veh_class || !use_veh_range) && now - cand_since >= 350000u) {
+                    veh_class = target;
                     use_veh_range = 1;
-                    veh_apply_preset_overrides(&g_presets[active], veh_mode, use_veh_range, &eff_preset);
-                    const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d%s)\n",
+                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                    const veh_profile_t *vp = veh_profile_get(veh_class);
+                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d gas_c=%d brk_c=%d%s)\n",
                               vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range,
+                              eff_preset.gas_curve, eff_preset.brake_curve,
                               (!tel.in_vehicle && g_ffb_conf.foot_yield) ? ", yielding to DualSense" : "");
                     if (tel.in_vehicle)
                         probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
@@ -1573,13 +1582,13 @@ static int run(void)
                 }
             } else if (use_veh_range) {
                 use_veh_range = 0;
-                veh_mode = VEH_MODE_CAR;
-                veh_apply_preset_overrides(&g_presets[active], veh_mode, 0, &eff_preset);
+                veh_class = VEH_CLASS_SPORTS;
+                veh_apply_preset_overrides(&g_presets[active], veh_class, 0, &eff_preset);
             }
 
             if (g_wheel_pid == G29_PID_PS3 && g_tx_open) {
-                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_mode, eff_preset.steer_range, &tel,
-                               in.pedal[0], in.steer, dt_s, &ffb_out);
+                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
+                               in.pedal[0], in.pedal[1], in.steer, dt_s, &ffb_out);
                 g29_ffb_apply_output(&ffb_out, 0);
             }
         }
@@ -1595,36 +1604,36 @@ static int run(void)
             w.held |= dial_held(&dial, now / 1000);
             latched = 0;
 
-            /* Plus + Minus cycles manual vehicle mode (Auto -> Car -> Heavy -> Bike -> Water -> Air -> Auto) */
+            /* Plus + Minus cycles manual quick-classes (Auto -> Super -> Muscle -> Sedan -> Off-Road -> Truck -> Bike -> Boat -> Plane -> Auto) */
             const int combo_now = (w.held & (SRC_BIT(SRC_PLUS) | SRC_BIT(SRC_MINUS))) ==
                                   (SRC_BIT(SRC_PLUS) | SRC_BIT(SRC_MINUS));
             if (combo_now)
                 w.held &= ~(SRC_BIT(SRC_PLUS) | SRC_BIT(SRC_MINUS));
             if (combo_now && !combo_prev) {
-                if (manual_mode < 0)
-                    manual_mode = VEH_MODE_SPORT;
-                else if (++manual_mode >= VEH_MODE_COUNT)
-                    manual_mode = -1;
-                if (manual_mode < 0) {
+                if (manual_idx < 0)
+                    manual_idx = 0;
+                else if (++manual_idx >= manual_cycle_n)
+                    manual_idx = -1;
+                if (manual_idx < 0) {
                     use_veh_range = tel.valid ? 1 : 0;
-                    veh_mode = tel.valid ? (tel.in_vehicle ? tel.mode : VEH_MODE_FOOT) : VEH_MODE_CAR;
-                    veh_apply_preset_overrides(&g_presets[active], veh_mode, use_veh_range, &eff_preset);
-                    probe_log("ffb: mode -> Auto (GTA VI)\n");
+                    veh_class = tel.valid ? (tel.in_vehicle ? tel.vclass : VEH_CLASS_FOOT) : VEH_CLASS_SPORTS;
+                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                    probe_log("ffb: mode -> Auto (GTA VI 24-class)\n");
                     probe_notify("WheelPad FFB: Auto (GTA VI)");
                 } else {
-                    veh_mode = (veh_mode_t)manual_mode;
+                    veh_class = MANUAL_CYCLE[manual_idx];
                     use_veh_range = 1;
-                    veh_apply_preset_overrides(&g_presets[active], veh_mode, 1, &eff_preset);
-                    const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: manual mode -> %s (%d deg)\n", vp->name, eff_preset.steer_range);
+                    veh_apply_preset_overrides(&g_presets[active], veh_class, 1, &eff_preset);
+                    const veh_profile_t *vp = veh_profile_get(veh_class);
+                    probe_log("ffb: manual class -> %s (%d deg)\n", vp->name, eff_preset.steer_range);
                     probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
                 }
             }
             combo_prev = combo_now;
 
             steer_motion_update(&motion, &w, now);
-            foot_yielding = (g_ffb_conf.foot_yield && manual_mode < 0 && tel.valid && !tel.in_vehicle &&
-                             veh_mode == VEH_MODE_FOOT);
+            foot_yielding = (g_ffb_conf.foot_yield && manual_idx < 0 && tel.valid && !tel.in_vehicle &&
+                             veh_class == VEH_CLASS_FOOT);
             if (w.held & SRC_BIT(SRC_PS))
                 login_grace_until = now + 10000000u; /* pressing PS allows picking user with wheel */
             pad_state s;
@@ -1632,14 +1641,12 @@ static int run(void)
             if (foot_yielding) {
                 s = PAD_NEUTRAL;
                 if (now < login_grace_until) {
-                    /* During 10s login grace, allow navigation + X/O/PS for user selection, keep axes neutral */
                     pad_state tmp;
                     wheel_map(&w, &eff_preset, &tmp);
                     s.buttons = tmp.buttons & (PAD_CROSS | PAD_CIRCLE | PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_PS);
                 } else if (w.held & SRC_BIT(SRC_PS)) {
                     s.buttons = PAD_PS;
                 }
-                /* Send once to neutralize, then stay silent so real DualSense sticks/buttons are never overwritten */
                 if (yield_neutral_sent && s.buttons == yield_last_btns)
                     do_send = 0;
                 else {
@@ -1652,6 +1659,8 @@ static int run(void)
                 wheel_map(&w, &eff_preset, &s);
                 if (s.r2 > r2_peak)
                     r2_peak = s.r2;
+                if (s.l2 > l2_peak)
+                    l2_peak = s.l2;
             }
             const uint64_t t0 = now_us();
             const int rc = do_send ? vpad_send(&s) : 0;

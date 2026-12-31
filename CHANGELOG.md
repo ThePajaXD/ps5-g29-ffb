@@ -2,6 +2,19 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.3.0] - 2026-12-31
+
+### Added & Improved (Full 24-Class GTA VI Vehicle Physics & Progressive Pedal Engine)
+- **Individual Tuning for ALL 24 GTA VI Vehicle Classes (`327` models + surgical per-model overrides):**
+  - Every single class (`Super`, `Sports`, `Sports Classics`, `Muscle`, `Coupes`, `Sedans`, `Compacts`, `SUVs`, `Pickups`, `Off-Road`, `Vans`, `Motorcycles`, `Bicycles`, `Boats/JetSki`, `Helicopters`, `Planes`, `Emergency`, `Military`, `Trucks`, `Buses`, `Industrial`, `Utility`, `Trailers`, `Trains`) now has its own dedicated physical lock (`80°–400°`), steering curve, parked & rolling damper, caster return curve, SAT weight, understeer sensitivity, suspension road feel, and top-speed-scaled tachometer LED curve.
+  - Per-model overrides for edge cases (`Mobility Scooter` -> `80°` Bicycle feel, `Ambulance 2` -> `320°` Van rack).
+- **Per-Class Progressive Throttle & Brake Curves (`gas_curve`, `brake_curve`, `pedal_dead`):**
+  - Added `3%` resting-foot deadzone so lightly resting on gas/brake never drags or creeps.
+  - High-power RWD classes (`Muscle 135`, `Super 128`, `Sports/Motorcycles 122`) get smoother throttle tip-in to prevent unintended wheelspin, while heavy rigs (`Trucks/Buses 90`) get punchy diesel torque off the line.
+  - Brake curves compensate for Logitech G29's stiff rubber brake bumper (`Super/Sports/Emergency 84–86` crisp bite, `Trucks/Buses 108–110` gradual air-brakes), hitting true `255/255` at `gas_full = 78` / `brake_full = 80`.
+- **Front-End Braking Weight Transfer & Subtle Panic-Braking ABS Cue:**
+  - Heavy braking loads front tires (`+15%` SAT feel) and adds an ultra-gentle `4.5%` `15 Hz` ABS lockup pulse only under >70% panic braking above `25 km/h`.
+
 ## [0.2.5] - 2026-12-31
 
 ### Added & Improved (All 24 GTA VI Classes Audited & Tuned)

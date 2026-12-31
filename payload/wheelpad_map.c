@@ -148,6 +148,8 @@ void preset_defaults(wheel_preset *p, const char *name)
     p->steer_curve = 100;
     p->steer_speed = 0;
     p->gas_full = p->brake_full = p->clutch_full = 100;
+    p->gas_curve = p->brake_curve = 100;
+    p->pedal_dead = 3;
     p->pedal_press = 30;
     memcpy(p->map, straight, sizeof(straight));
 }
@@ -253,7 +255,9 @@ static int preset_line(void *ctx, char *name, char *value)
         {"min_stick", &p->min_stick, 0, 50},       {"steer_curve", &p->steer_curve, 40, 250},
         {"steer_speed", &p->steer_speed, 0, 100},
         {"gas_full", &p->gas_full, 10, 100},       {"brake_full", &p->brake_full, 10, 100},
-        {"clutch_full", &p->clutch_full, 10, 100}, {"pedal_press", &p->pedal_press, 5, 95},
+        {"clutch_full", &p->clutch_full, 10, 100}, {"gas_curve", &p->gas_curve, 50, 200},
+        {"brake_curve", &p->brake_curve, 50, 200}, {"pedal_dead", &p->pedal_dead, 0, 15},
+        {"pedal_press", &p->pedal_press, 5, 95},
     };
     if (!strcmp(name, "title")) {
         if (p->ntitles >= PRESET_MAX_TITLES || strlen(value) >= sizeof(p->titles[0]))
@@ -392,14 +396,20 @@ void wheel_map(const wheel_input *in, const wheel_preset *p, pad_state *out)
         if (in->held & SRC_BIT(src))
             outs |= p->map[src];
     const int full[3] = {p->gas_full, p->brake_full, p->clutch_full};
+    const int pcurve[3] = {p->gas_curve > 0 ? p->gas_curve : 100, p->brake_curve > 0 ? p->brake_curve : 100, 100};
+    const double pdead = (p->pedal_dead >= 0 && p->pedal_dead <= 15) ? (p->pedal_dead / 100.0) : 0.0;
     for (int i = 0; i < 3; i++) {
         const uint32_t m = p->map[SRC_GAS + i];
         if (!m)
             continue;
         double t = in->pedal[i] / (full[i] * 655.35);
-        if (t > 1)
-            t = 1;
-        const uint8_t analog = (uint8_t)lround(t * 255);
+        if (t > 1.0)
+            t = 1.0;
+        if (pdead > 0.0)
+            t = t <= pdead ? 0.0 : (t - pdead) / (1.0 - pdead);
+        if (t > 0.0 && pcurve[i] != 100)
+            t = pow(t, pcurve[i] / 100.0);
+        const uint8_t analog = (uint8_t)lround(t * 255.0);
         if ((m & PAD_L2) && analog > s.l2)
             s.l2 = analog;
         if ((m & PAD_R2) && analog > s.r2)
@@ -544,9 +554,9 @@ const builtin_preset BUILTIN_PRESETS[] = {
      "# On foot GTA aims with L2 and shoots with R2: the brake and gas pedals, or the\n"
      "# L2 and R2 buttons on the wheel.\n"
      "gas = r2\n"
-     "gas_full = 90        # full throttle cleanly before the pedal stop\n"
+     "gas_full = 78        # full throttle cleanly before the pedal stop\n"
      "brake = l2\n"
-     "brake_full = 85      # full brake a little before the pedal bottoms out\n"},
+     "brake_full = 80      # full brake right at the G29 rubber bumper\n"},
 };
 const size_t BUILTIN_PRESET_COUNT = sizeof(BUILTIN_PRESETS) / sizeof(BUILTIN_PRESETS[0]);
 

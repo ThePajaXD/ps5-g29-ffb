@@ -92,7 +92,7 @@ static const gta6_vel_pt_t *find_vel_ref(const gta6_tel_ctx_t *ctx, uint64_t now
 int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sample_t *out)
 {
     memset(out, 0, sizeof(*out));
-    out->mode = VEH_MODE_FOOT;
+    out->vclass = VEH_CLASS_FOOT;
     out->gta_class = 255u;
 
     if (game_pid <= 1) {
@@ -174,7 +174,7 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
     memcpy(&mh, ve + 0x20, 8);
     if (valid_ptr(mh))
         (void)rd_mem(game_pid, mh + 0x68, &out->model_hash, 4);
-    out->mode = gta6_classify_model(out->model_hash, &out->gta_class);
+    out->vclass = gta6_classify_model(out->model_hash, &out->gta_class);
 
     /* Right-handed world basis: right=+0x40, forward=+0x50, up=+0x60, pos=+0x70, sector=+0x7c */
     float m[16];

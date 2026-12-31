@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate payload/gta6_vehicles.h from OpenLeonidaLoader's GTA VI vehicle tables.
 
-Maps all 327 known GTA VI (PPSA38500 01.002.001) vehicle model hashes to one of
-five driving categories: CAR, HEAVY, BIKE, WATER, AIR.
+Maps all 327 known GTA VI (PPSA38500 01.002.001) vehicle model hashes directly to their
+exact GTA VI vehicle class (0..23), with surgical per-model overrides for edge cases
+(e.g., Mobility Scooter -> Bicycles, Ambulance -> Vans).
 """
 import re
 import urllib.request
@@ -11,33 +12,12 @@ from pathlib import Path
 URL = "https://raw.githubusercontent.com/bizkut/OpenLeonidaLoader/main/LeonidaMenu/src/tables/decoded.c"
 OUT = Path(__file__).resolve().parent.parent / "payload" / "gta6_vehicles.h"
 
-# Map OpenLeonidaLoader's 24 GTA VI classes (0..23) to 6 tailored driving/FFB profiles
-CLASS_TO_MODE = {
-    0: "VEH_MODE_SPORT",  # Super
-    1: "VEH_MODE_SPORT",  # Sports
-    2: "VEH_MODE_SPORT",  # Sports Classics
-    3: "VEH_MODE_SPORT",  # Muscle
-    4: "VEH_MODE_SPORT",  # Coupes
-    5: "VEH_MODE_CAR",    # Sedans
-    6: "VEH_MODE_CAR",    # Compacts
-    7: "VEH_MODE_CAR",    # SUVs
-    8: "VEH_MODE_CAR",    # Pickups
-    9: "VEH_MODE_CAR",    # Off-Road
-    10: "VEH_MODE_CAR",   # Vans
-    11: "VEH_MODE_BIKE",  # Motorcycles
-    12: "VEH_MODE_BIKE",  # Bicycles
-    13: "VEH_MODE_WATER", # Boats (incl. Jet Skis)
-    14: "VEH_MODE_AIR",   # Helicopters
-    15: "VEH_MODE_AIR",   # Planes
-    16: "VEH_MODE_SPORT", # Emergency
-    17: "VEH_MODE_HEAVY", # Military
-    18: "VEH_MODE_HEAVY", # Trucks
-    19: "VEH_MODE_HEAVY", # Buses
-    20: "VEH_MODE_HEAVY", # Industrial
-    21: "VEH_MODE_HEAVY", # Utility
-    22: "VEH_MODE_HEAVY", # Trailers
-    23: "VEH_MODE_HEAVY", # Trains
+# Surgical per-model overrides where a model handles very differently from its GTA class
+MODEL_CLASS_OVERRIDES = {
+    0xa9cd7aa5: 12,  # Mobility Scooter (Utility -> Bicycles 80 deg handlebar feel)
+    0xd09e6bcd: 10,  # Ambulance 2 (Emergency -> Vans 320 deg heavy van rack)
 }
+
 
 def main():
     text = urllib.request.urlopen(URL, timeout=20).read().decode("utf-8", "replace")
@@ -58,7 +38,8 @@ def main():
     for i, r in enumerate(rows):
         h = int(r[2].rstrip("u"), 16)
         cls = next(idx for idx, f, c in spans if f <= i < f + c)
-        entries[h] = (cls, CLASS_TO_MODE[cls])
+        cls = MODEL_CLASS_OVERRIDES.get(h, cls)
+        entries[h] = cls
 
     sorted_items = sorted(entries.items())
     lines = [
@@ -70,48 +51,67 @@ def main():
         "#include <stdint.h>",
         "",
         "typedef enum {",
-        "    VEH_MODE_FOOT  = 0,",
-        "    VEH_MODE_SPORT = 1,",
-        "    VEH_MODE_CAR   = 2,",
-        "    VEH_MODE_HEAVY = 3,",
-        "    VEH_MODE_BIKE  = 4,",
-        "    VEH_MODE_WATER = 5,",
-        "    VEH_MODE_AIR   = 6,",
-        "    VEH_MODE_COUNT = 7,",
-        "} veh_mode_t;",
+        "    VEH_CLASS_SUPER           = 0,",
+        "    VEH_CLASS_SPORTS          = 1,",
+        "    VEH_CLASS_SPORTS_CLASSICS = 2,",
+        "    VEH_CLASS_MUSCLE          = 3,",
+        "    VEH_CLASS_COUPES          = 4,",
+        "    VEH_CLASS_SEDANS          = 5,",
+        "    VEH_CLASS_COMPACTS        = 6,",
+        "    VEH_CLASS_SUVS            = 7,",
+        "    VEH_CLASS_PICKUPS         = 8,",
+        "    VEH_CLASS_OFFROAD         = 9,",
+        "    VEH_CLASS_VANS            = 10,",
+        "    VEH_CLASS_MOTORCYCLES     = 11,",
+        "    VEH_CLASS_BICYCLES        = 12,",
+        "    VEH_CLASS_BOATS           = 13,",
+        "    VEH_CLASS_HELICOPTERS     = 14,",
+        "    VEH_CLASS_PLANES          = 15,",
+        "    VEH_CLASS_EMERGENCY       = 16,",
+        "    VEH_CLASS_MILITARY        = 17,",
+        "    VEH_CLASS_TRUCKS          = 18,",
+        "    VEH_CLASS_BUSES           = 19,",
+        "    VEH_CLASS_INDUSTRIAL      = 20,",
+        "    VEH_CLASS_UTILITY         = 21,",
+        "    VEH_CLASS_TRAILERS        = 22,",
+        "    VEH_CLASS_TRAINS          = 23,",
+        "    VEH_CLASS_FOOT            = 24,",
+        "    VEH_CLASS_COUNT           = 25,",
+        "} veh_class_t;",
         "",
         "typedef struct {",
         "    uint32_t hash;",
-        "    uint8_t mode;",
         "    uint8_t gta_class;",
         "} gta6_veh_entry_t;",
         "",
         f"static const gta6_veh_entry_t GTA6_VEHICLES[{len(sorted_items)}] = {{",
     ]
-    for h, (cls, mode) in sorted_items:
-        lines.append(f"    {{0x{h:08x}u, {mode}, {cls}u}},")
+    for h, cls in sorted_items:
+        lines.append(f"    {{0x{h:08x}u, {cls}u}},")
     lines += [
         "};",
         "",
-        "static inline veh_mode_t gta6_classify_model(uint32_t hash, uint8_t *out_class)",
+        "static inline veh_class_t gta6_classify_model(uint32_t hash, uint8_t *out_class)",
         "{",
         "    size_t lo = 0, hi = sizeof(GTA6_VEHICLES) / sizeof(GTA6_VEHICLES[0]);",
         "    while (lo < hi) {",
         "        size_t mid = lo + (hi - lo) / 2;",
         "        if (GTA6_VEHICLES[mid].hash == hash) {",
-        "            if (out_class) *out_class = GTA6_VEHICLES[mid].gta_class;",
-        "            return (veh_mode_t)GTA6_VEHICLES[mid].mode;",
+        "            const uint8_t c = GTA6_VEHICLES[mid].gta_class;",
+        "            if (out_class) *out_class = c;",
+        "            return (veh_class_t)c;",
         "        }",
         "        if (GTA6_VEHICLES[mid].hash < hash) lo = mid + 1;",
         "        else hi = mid;",
         "    }",
         "    if (out_class) *out_class = 255u;",
-        "    return VEH_MODE_CAR; /* safe default for unknown vehicles */",
+        "    return VEH_CLASS_SEDANS; /* safe default for unknown vehicles */",
         "}",
         "",
     ]
     OUT.write_text("\n".join(lines), encoding="utf-8")
-    print(f"Wrote {len(sorted_items)} sorted vehicle hashes to {OUT}")
+    print(f"Wrote {len(sorted_items)} sorted vehicle hashes across 24 GTA VI classes to {OUT}")
+
 
 if __name__ == "__main__":
     main()

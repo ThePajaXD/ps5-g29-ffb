@@ -115,6 +115,8 @@ typedef struct {
     int steer_curve; /* percent: 100 straight, below 100 quicker near centre, above slower; 40..250 */
     int steer_speed; /* percent of full stick added while turning at 180 degrees a second; 0..100 */
     int gas_full, brake_full, clutch_full; /* percent of pedal travel that counts as floored, 10..100 */
+    int gas_curve, brake_curve;            /* percent: 100 linear, >100 smoother tip-in, <100 quicker bite; 50..200 */
+    int pedal_dead;                        /* percent of initial pedal travel ignored, 0..15 */
     int pedal_press; /* percent of travel at which a pedal mapped to a button presses it, 5..95 */
     uint32_t map[SRC_COUNT]; /* PAD_* and OUT_* bits per source; 0 = does nothing */
 } wheel_preset;
