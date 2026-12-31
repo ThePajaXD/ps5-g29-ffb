@@ -54,7 +54,7 @@ static void test_conf_parser(void)
     assert(c.invert_ffb == 1);
 
     ffb_conf_parse(DEFAULT_FFB_CONF_TEXT, &c);
-    assert(c.spring == 35 && c.damper == 28 && c.gain == 72 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
+    assert(c.spring == 35 && c.damper == 28 && c.gain == 72 && c.road == 65 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
     printf("PASS test_conf_parser\n");
 }
 
@@ -119,16 +119,17 @@ static void test_ffb_synth(void)
     assert(o.led_mask > 0);
     uint8_t normal_force = o.const_force;
 
-    /* Suspension roll bump (right wheel hit -> roll_rate > 0 -> leftward kick) */
+    /* Pothole / kerb right-wheel hit (0.12 rad/s roll transient -> crisp brief leftward tug, capped <= 20%) */
     ffb_synth_reset(&s);
     memset(&tel, 0, sizeof(tel));
     tel.valid = 1;
     tel.in_vehicle = 1;
     tel.mode = VEH_MODE_CAR;
     tel.speed_mps = 15.0f;
-    tel.roll_rate = 0.45f;
+    tel.roll_rate = 0.12f;
+    tel.pitch_rate = 0.05f;
     ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 30000, 32768, 0.02f, &o);
-    assert(o.const_active == 1 && o.const_force < 0x80);
+    assert(o.const_active == 1 && o.const_force < 0x80 && o.const_force >= 0x60);
 
     /* Restore high-speed cornering to test invert_ffb */
     ffb_synth_reset(&s);

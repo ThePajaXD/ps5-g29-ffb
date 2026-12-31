@@ -44,7 +44,10 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "invert_ffb = 0\n"
     "\n"
     "# Yield control to DualSense & turn off FFB while on foot in GTA VI (use PS5 Assist Controller): 0 or 1\n"
-    "foot_yield = 1\n";
+    "foot_yield = 1\n"
+    "\n"
+    "# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
+    "road = 65\n";
 
 /* Keep spring_lo..spring_hi subtle so Slot 0 SAT + understeer + suspension feel come through clearly! */
 static const veh_profile_t VEH_PROFILES[VEH_MODE_COUNT] = {
@@ -124,6 +127,8 @@ void ffb_conf_parse(const char *text, ffb_conf_t *out)
                     out->invert_ffb = val ? 1 : 0;
                 else if (!strcmp(key, "foot_yield"))
                     out->foot_yield = val ? 1 : 0;
+                else if (!strcmp(key, "road"))
+                    out->road = clamp_i(val, 0, 100);
             }
         }
         p = nl ? nl + 1 : p + len;
@@ -265,29 +270,61 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
         sat_raw = clamp_f(sat_raw, -0.60f, 0.60f);
         s->filt_lat += (sat_raw - s->filt_lat) * 0.25f;
 
-        /* 6b. Suspension Road-Surface & Kerb Detail (ikt calculateDetail analog from 3x3 matrix):
-         * - roll_rate = d(right.z)/dt: left wheel bump rolls right (+), tugging wheel left (-)!
-         * - pitch_rate = d(fwd.z)/dt: speed bumps, jump crests, brake dive, and Jet Ski waves.
-         * Pure orientation derivative = ZERO 45 FPS position aliasing! */
-        const float roll_kick = clamp_f(-tel->roll_rate * 0.42f * vp->wave_mul, -0.18f, 0.18f);
-        const float pitch_mag = fabsf(tel->pitch_rate);
-        if (pitch_mag > 0.10f) {
-            const float pm = clamp_f((pitch_mag - 0.10f) * 0.22f * vp->wave_mul, 0.02f, 0.14f);
-            if (pm > s->bump_amp)
-                s->bump_amp = pm;
+        /* 6b. High-pass Suspension Road-Surface, Pothole & Kerb Feel (calibrated to live GTA VI
+         * 0.02..0.35 rad/s suspension rates; brief, subtle, G29 helical-gear safe — no harsh buzzing):
+         * - Subtract slow body lean (cornering/hills) to isolate genuine road irregularities.
+         * - Left/right roll transient gives directional wheel-drop tug (right wheel hits pothole -> gentle left tug).
+         * - Sharp pitch/roll transient triggers a single short 90 ms damped thump (not sustained vibration). */
+        s->slow_roll += (tel->roll_rate - s->slow_roll) * 0.14f;
+        s->slow_pitch += (tel->pitch_rate - s->slow_pitch) * 0.14f;
+        const float roll_hp = tel->roll_rate - s->slow_roll;
+        const float pitch_hp = tel->pitch_rate - s->slow_pitch;
+        const float road_gain = ((float)conf->road / 65.0f) * vp->wave_mul;
+        const float speed_road = clamp_f(abs_spd / 8.0f, 0.25f, 1.0f); /* gentle even at slow parking bumps */
+
+        float roll_tug = 0.0f;
+        if (fabsf(roll_hp) > 0.018f) {
+            const float sign_r = roll_hp > 0.0f ? -1.0f : 1.0f;
+            const float mag_r = clamp_f((fabsf(roll_hp) - 0.018f) * 1.15f, 0.0f, 0.16f);
+            roll_tug = sign_r * mag_r * road_gain * speed_road;
         }
-        if (fabsf(tel->a_up) > 5.0f) {
-            const float am = clamp_f(((fabsf(tel->a_up) - 5.0f) / 20.0f) * 0.16f * vp->wave_mul, 0.03f, 0.16f);
+
+        /* Single brief damped pothole / kerb / wave thump (90 ms half-sine, zero prolonged rattle!) */
+        const float bump_energy = fabsf(pitch_hp) * 1.35f + fabsf(roll_hp) * 0.70f;
+        if (bump_energy > 0.045f && s->pothole_t >= 0.07f) {
+            const float pmag = clamp_f((bump_energy - 0.045f) * 0.95f, 0.03f, 0.15f) * road_gain * speed_road;
+            const float pdir = (fabsf(roll_hp) > 0.015f) ? (roll_hp > 0.0f ? -1.0f : 1.0f)
+                                                         : (pitch_hp > 0.0f ? 1.0f : -1.0f);
+            if (pmag > fabsf(s->pothole_amp) * 0.5f) {
+                s->pothole_amp = pdir * pmag;
+                s->pothole_t = 0.0f;
+            }
+        }
+        float pothole_now = 0.0f;
+        if (fabsf(s->pothole_amp) > 0.005f) {
+            s->pothole_t += dt_s;
+            if (s->pothole_t < 0.095f) {
+                pothole_now = s->pothole_amp * sinf((s->pothole_t / 0.095f) * 3.14159265f);
+            } else {
+                s->pothole_amp = 0.0f;
+            }
+        } else {
+            s->pothole_t = 0.10f;
+        }
+
+        /* Keep subtle wave/landing vertical roll only for large vertical events (waves/jumps) */
+        if (fabsf(tel->a_up) > 4.5f) {
+            const float am = clamp_f(((fabsf(tel->a_up) - 4.5f) / 18.0f) * 0.14f * road_gain, 0.03f, 0.14f);
             if (am > s->bump_amp)
                 s->bump_amp = am;
         }
-        s->bump_amp *= expf(-dt_s / 0.14f);
+        s->bump_amp *= expf(-dt_s / 0.12f);
         if (s->bump_amp < 0.006f)
             s->bump_amp = 0.0f;
-        s->bump_phase += dt_s * 78.0f; /* ~12.4 Hz smooth suspension roll */
+        s->bump_phase += dt_s * 72.0f; /* ~11.5 Hz soft suspension roll */
         if (s->bump_phase > 628.3185f)
             s->bump_phase -= 628.3185f;
-        const float road_detail = roll_kick + s->bump_amp * sinf(s->bump_phase);
+        const float road_detail = clamp_f(roll_tug + pothole_now + s->bump_amp * sinf(s->bump_phase), -0.20f, 0.20f);
 
         /* 6c. Verified real crash / collision thud (sustained decel >18 m/s^2 + 0.45s cooldown) */
         if (s->impact_cd <= 0.0f && (tel->a_fwd < -18.0f || fabsf(tel->a_lat) > 22.0f)) {

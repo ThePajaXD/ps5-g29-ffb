@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.2.1"
+#define FFB_VERSION "0.2.2"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -915,13 +915,24 @@ static void install_files(void)
         if (!strstr(ffb_txt, "auto_vehicle")) {
             write_file(FFB_CONF_FILE, DEFAULT_FFB_CONF_TEXT);
             probe_log("ffb: upgraded %s\n", FFB_CONF_FILE);
-        } else if (!strstr(ffb_txt, "foot_yield")) {
-            FILE *af = fopen(FFB_CONF_FILE, "a");
-            if (af) {
-                fputs("\n# Yield control to DualSense & turn off FFB while on foot in GTA VI: 0 or 1\n"
-                      "foot_yield = 1\n", af);
-                fclose(af);
-                probe_log("ffb: added foot_yield=1 to %s\n", FFB_CONF_FILE);
+        } else {
+            if (!strstr(ffb_txt, "foot_yield")) {
+                FILE *af = fopen(FFB_CONF_FILE, "a");
+                if (af) {
+                    fputs("\n# Yield control to DualSense & turn off FFB while on foot in GTA VI: 0 or 1\n"
+                          "foot_yield = 1\n", af);
+                    fclose(af);
+                    probe_log("ffb: added foot_yield=1 to %s\n", FFB_CONF_FILE);
+                }
+            }
+            if (!strstr(ffb_txt, "road")) {
+                FILE *af = fopen(FFB_CONF_FILE, "a");
+                if (af) {
+                    fputs("\n# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
+                          "road = 65\n", af);
+                    fclose(af);
+                    probe_log("ffb: added road=65 to %s\n", FFB_CONF_FILE);
+                }
             }
         }
     }
@@ -1051,8 +1062,8 @@ static void load_ffb_conf(void)
         ffb_conf_parse(text, &g_ffb_conf);
     else
         g_ffb_conf = FFB_CONF_DEFAULT;
-    probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% fx=%d auto=%d range=%d leds=%d inv=%d yield=%d\n",
-              g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.effects,
+    probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% road=%d%% fx=%d auto=%d range=%d leds=%d inv=%d yield=%d\n",
+              g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.road, g_ffb_conf.effects,
               g_ffb_conf.auto_vehicle, g_ffb_conf.range, g_ffb_conf.leds, g_ffb_conf.invert_ffb,
               g_ffb_conf.foot_yield);
 }

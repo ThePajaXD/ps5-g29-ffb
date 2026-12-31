@@ -2,6 +2,13 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.2.2] - 2026-12-31
+
+### Added & Improved
+- **High-Pass Pothole, Kerb & Road-Surface Feel (`road = 65` in `ffb.conf`):**
+  - Isolates genuine road bumps from slow cornering body lean using a high-pass filter on GTA VI's real-time suspension `roll_rate` and `pitch_rate` (calibrated to the live `0.02–0.35 rad/s` telemetry range).
+  - Delivers brief, single-pulse `95 ms` directional tugs (capped at `<= 20%`) when hitting potholes, kerbs, or uneven pavement — crisp road feedback tailored for G29 helical gears with zero prolonged rattling.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added & Improved (Community Physics FFB — inspired by ikt/GTAVManualTransmission)

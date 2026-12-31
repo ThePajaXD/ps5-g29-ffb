@@ -23,9 +23,10 @@ typedef struct {
     int leds;         /* 1 = RPM/speed shift LEDs enabled */
     int invert_ffb;   /* 0 = normal lateral torque direction, 1 = inverted */
     int foot_yield;   /* 1 = yield to DualSense & mute FFB when on foot in GTA VI */
+    int road;         /* Road surface / pothole / kerb suspension feel: 0..100 (default 65) */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){35, 28, 72, 1, 1, 0, 1, 0, 1})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){35, 28, 72, 1, 1, 0, 1, 0, 1, 65})
 
 typedef struct {
     const char *name;
@@ -61,6 +62,10 @@ typedef struct {
     float bump_amp;      /* decaying road/wave/landing suspension roll (0..1) */
     float bump_phase;    /* oscillation phase (rad) */
     float filt_lat;      /* low-pass filtered lateral self-aligning torque (-1..+1) */
+    float slow_roll;     /* slow body-roll baseline (subtracted to isolate sharp road bumps) */
+    float slow_pitch;    /* slow pitch baseline (hills/braking subtracted to isolate potholes) */
+    float pothole_amp;   /* brief single-pulse pothole/kerb thump (-1..+1) */
+    float pothole_t;     /* elapsed time in current pothole pulse (s) */
     float slew_force;    /* slew-rate-limited output force (-1..+1) to prevent G29 gear rattle */
     float filt_rpm;      /* smoothed 0..1 tachometer level for flicker-free shift LEDs */
     int led_lit;         /* hysteresis-stabilized 0..5 LED count */
