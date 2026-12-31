@@ -1,0 +1,9 @@
+# Build outputs & local probes
+*.o
+*.elf
+*.bin
+tests/test_ffb
+tools/probe_*
+.DS_Store
+__pycache__/
+*.pyc
