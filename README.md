@@ -27,6 +27,9 @@ Built on top of [Shadow1363/WheelSupport](https://github.com/Shadow1363/WheelSup
 
 - **On-the-Fly Manual Override (Works in Any PS5 Game):**
   - Press **`Plus + Minus`** together on the G29 to cycle `Auto (GTA VI)` -> `Car` -> `Heavy/SUV` -> `Motorcycle` -> `Boat/JetSki` -> `Aircraft` -> `Auto` with an on-screen PS5 notification.
+- **Automatic DualSense Priority On Foot (`foot_yield = 1`):**
+  - Enable PS5's built-in **Settings -> Accessibility -> Controllers -> Use Second Controller for Assistance** once (DualSense primary + G29 as Assist Controller).
+  - While on foot in GTA VI, the G29 sends pure neutral (`PAD_NEUTRAL`) and shuts off all FFB motors & LEDs so your DualSense never fights the wheel or pedals; the instant you enter any vehicle, the G29 & 6-DOF FFB take over automatically.
 - **Vice Machine Integration:**
   - Includes `vice-machine/05_fsr4_g29_wheel.txt` to boot ViceFX FSR4 Lite + `wheelpad.elf` + GTA VI in one click from Vice Machine.
 
@@ -45,6 +48,7 @@ auto_vehicle = 1  # 1 = GTA VI read-only auto vehicle detection & 6-DOF telemetr
 range = 0         # 0 = auto per vehicle/preset, or 40..900 manual lock-to-lock degrees
 leds = 1          # 1 = RPM/speed shift LEDs (flashes on hard crash)
 invert_ffb = 0    # 1 = invert directional FFB torque if cornering pulls the opposite way
+foot_yield = 1    # 1 = yield to DualSense & mute FFB while on foot in GTA VI
 ```
 
 - **Disable FFB mode (rollback to stock PS4 mode `0xc260`):** create an empty file `/data/wheelprobe/ffb_off`.

@@ -22,9 +22,10 @@ typedef struct {
     int range;        /* 0 = follow active vehicle/preset, or 40..900 manual lock-to-lock */
     int leds;         /* 1 = RPM/speed shift LEDs enabled */
     int invert_ffb;   /* 0 = normal lateral torque direction, 1 = inverted */
+    int foot_yield;   /* 1 = yield to DualSense & mute FFB when on foot in GTA VI */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){45, 25, 65, 1, 1, 0, 1, 0})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){45, 25, 65, 1, 1, 0, 1, 0, 1})
 
 typedef struct {
     const char *name;

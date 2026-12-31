@@ -33,7 +33,10 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "leds = 1\n"
     "\n"
     "# Invert directional FFB torque if cornering pulls the wrong way: 0 or 1\n"
-    "invert_ffb = 0\n";
+    "invert_ffb = 0\n"
+    "\n"
+    "# Yield control to DualSense & turn off FFB while on foot in GTA VI (use PS5 Assist Controller): 0 or 1\n"
+    "foot_yield = 1\n";
 
 static const veh_profile_t VEH_PROFILES[VEH_MODE_COUNT] = {
     /* VEH_MODE_FOOT  */ {"On Foot",        180, 14, 18, 10, 0.00f, 0.00f, 0},
@@ -98,6 +101,8 @@ void ffb_conf_parse(const char *text, ffb_conf_t *out)
                     out->leds = val ? 1 : 0;
                 else if (!strcmp(key, "invert_ffb"))
                     out->invert_ffb = val ? 1 : 0;
+                else if (!strcmp(key, "foot_yield"))
+                    out->foot_yield = val ? 1 : 0;
             }
         }
         p = nl ? nl + 1 : p + len;
@@ -144,7 +149,21 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
     int want_range = conf->range > 0 ? conf->range : preset_range;
     out->range_deg = clamp_i(want_range, 40, 900);
 
-    /* 2. Speed ratio 0..1 (0 -> 35 m/s ~= 126 km/h) */
+    /* 2. On-foot DualSense yield: completely silence motors & LEDs while walking */
+    if (conf->foot_yield && mode == VEH_MODE_FOOT && tel && tel->valid && !tel->in_vehicle) {
+        s->impact_amp = 0.0f;
+        s->bump_amp = 0.0f;
+        s->filt_lat = 0.0f;
+        s->flash_ticks = 0;
+        out->spring_pct = 0;
+        out->damper_pct = 0;
+        out->const_force = 0x80u;
+        out->const_active = 0;
+        out->led_mask = 0;
+        return;
+    }
+
+    /* 3. Speed ratio 0..1 (0 -> 35 m/s ~= 126 km/h) */
     const int have_tel = tel && tel->valid && tel->in_vehicle && mode != VEH_MODE_FOOT;
     const float abs_spd = have_tel ? fabsf(tel->speed_mps) : 0.0f;
     const float spd_t = clamp_f(abs_spd / 35.0f, 0.0f, 1.0f);

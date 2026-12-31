@@ -88,15 +88,21 @@ static void test_ffb_synth(void)
     gta6_sample_t tel;
     ffb_output_t o;
 
-    /* Stationary / on-foot -> neutral constant force, low spring */
+    /* Stationary / on-foot with foot_yield=1 -> motors & LEDs completely silent */
     memset(&tel, 0, sizeof(tel));
     tel.valid = 1;
     tel.in_vehicle = 0;
     tel.mode = VEH_MODE_FOOT;
-    ffb_synth_step(&s, &c, VEH_MODE_FOOT, 180, &tel, 0, 32768, 0.02f, &o);
+    ffb_synth_step(&s, &c, VEH_MODE_FOOT, 180, &tel, 50000, 32768, 0.02f, &o);
     assert(o.range_deg == 180);
-    assert(o.spring_pct <= 20);
+    assert(o.spring_pct == 0 && o.damper_pct == 0 && o.led_mask == 0);
     assert(o.const_active == 0 && o.const_force == 0x80);
+
+    /* With foot_yield=0 -> soft on-foot spring active */
+    c.foot_yield = 0;
+    ffb_synth_step(&s, &c, VEH_MODE_FOOT, 180, &tel, 0, 32768, 0.02f, &o);
+    assert(o.spring_pct > 0 && o.spring_pct <= 20);
+    c.foot_yield = 1;
 
     /* High-speed cornering -> firmer spring + directional torque */
     tel.in_vehicle = 1;

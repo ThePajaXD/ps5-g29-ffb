@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.1.0"
+#define FFB_VERSION "0.1.1"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -908,10 +908,22 @@ static void install_files(void)
     if (!file_stamp(CONF_FILE))
         write_file(CONF_FILE, DEFAULT_CONF);
     char ffb_txt[2048];
-    if (!file_stamp(FFB_CONF_FILE) ||
-        (read_file(FFB_CONF_FILE, ffb_txt, sizeof(ffb_txt)) >= 0 && !strstr(ffb_txt, "auto_vehicle"))) {
+    if (!file_stamp(FFB_CONF_FILE)) {
         write_file(FFB_CONF_FILE, DEFAULT_FFB_CONF_TEXT);
         probe_log("ffb: wrote default %s\n", FFB_CONF_FILE);
+    } else if (read_file(FFB_CONF_FILE, ffb_txt, sizeof(ffb_txt)) >= 0) {
+        if (!strstr(ffb_txt, "auto_vehicle")) {
+            write_file(FFB_CONF_FILE, DEFAULT_FFB_CONF_TEXT);
+            probe_log("ffb: upgraded %s\n", FFB_CONF_FILE);
+        } else if (!strstr(ffb_txt, "foot_yield")) {
+            FILE *af = fopen(FFB_CONF_FILE, "a");
+            if (af) {
+                fputs("\n# Yield control to DualSense & turn off FFB while on foot in GTA VI: 0 or 1\n"
+                      "foot_yield = 1\n", af);
+                fclose(af);
+                probe_log("ffb: added foot_yield=1 to %s\n", FFB_CONF_FILE);
+            }
+        }
     }
 }
 
@@ -1039,9 +1051,10 @@ static void load_ffb_conf(void)
         ffb_conf_parse(text, &g_ffb_conf);
     else
         g_ffb_conf = FFB_CONF_DEFAULT;
-    probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% fx=%d auto=%d range=%d leds=%d inv=%d\n",
+    probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% fx=%d auto=%d range=%d leds=%d inv=%d yield=%d\n",
               g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.effects,
-              g_ffb_conf.auto_vehicle, g_ffb_conf.range, g_ffb_conf.leds, g_ffb_conf.invert_ffb);
+              g_ffb_conf.auto_vehicle, g_ffb_conf.range, g_ffb_conf.leds, g_ffb_conf.invert_ffb,
+              g_ffb_conf.foot_yield);
 }
 
 static void g29_ffb_apply_output(const ffb_output_t *o, int force_log)
@@ -1309,6 +1322,8 @@ static int run(void)
     uint64_t cand_since = 0;
     int combo_prev = 0;
     int use_veh_range = 0;
+    int foot_yielding = 0;
+    uint64_t login_grace_until = 0;
     wheel_preset eff_preset;
     memset(&eff_preset, 0, sizeof(eff_preset));
 
@@ -1414,8 +1429,9 @@ static int run(void)
                 timing_log(&tm, now, use_poll, conf.send_hz);
                 if (g_wheel_pid == G29_PID_PS3) {
                     const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: mode=%s (%s) tel=%s veh=0x%08x spd=%.0fkm/h range=%d spring=%d%% damper=%d%% tx=%u\n",
+                    probe_log("ffb: mode=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h range=%d spring=%d%% damper=%d%% tx=%u\n",
                               vp->name, manual_mode < 0 ? "auto" : "manual",
+                              foot_yielding ? ",yield" : "",
                               tel.valid ? (tel.in_vehicle ? "veh" : "foot") : "off",
                               tel.model_hash, tel.speed_mps * 3.6f, ffb_out.range_deg, ffb_out.spring_pct,
                               ffb_out.damper_pct, g_ffb_tx_ok);
@@ -1441,6 +1457,7 @@ static int run(void)
                 }
                 told_waiting = told_failed = 0;
                 lost_at = 0;
+                login_grace_until = now + 10000000u; /* 10s so user can press X to pick profile */
                 memset(&tm, 0, sizeof(tm));
                 tm.since = now;
                 ffb_synth_reset(&ffb_synth);
@@ -1529,10 +1546,13 @@ static int run(void)
                     use_veh_range = 1;
                     veh_apply_preset_overrides(&g_presets[active], veh_mode, use_veh_range, &eff_preset);
                     const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d)\n",
-                              vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range);
+                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d%s)\n",
+                              vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range,
+                              (!tel.in_vehicle && g_ffb_conf.foot_yield) ? ", yielding to DualSense" : "");
                     if (tel.in_vehicle)
                         probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
+                    else if (g_ffb_conf.foot_yield)
+                        probe_notify("WheelPad FFB: On Foot (DualSense priority)");
                 }
             } else if (use_veh_range) {
                 use_veh_range = 0;
@@ -1586,8 +1606,24 @@ static int run(void)
             combo_prev = combo_now;
 
             steer_motion_update(&motion, &w, now);
+            foot_yielding = (g_ffb_conf.foot_yield && manual_mode < 0 && tel.valid && !tel.in_vehicle &&
+                             veh_mode == VEH_MODE_FOOT);
+            if (w.held & SRC_BIT(SRC_PS))
+                login_grace_until = now + 10000000u; /* pressing PS allows picking user with wheel */
             pad_state s;
-            wheel_map(&w, &eff_preset, &s);
+            if (foot_yielding) {
+                s = PAD_NEUTRAL;
+                if (now < login_grace_until) {
+                    /* During 10s login grace, allow navigation + X/O/PS for user selection, keep axes neutral */
+                    pad_state tmp;
+                    wheel_map(&w, &eff_preset, &tmp);
+                    s.buttons = tmp.buttons & (PAD_CROSS | PAD_CIRCLE | PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_PS);
+                } else if (w.held & SRC_BIT(SRC_PS)) {
+                    s.buttons = PAD_PS;
+                }
+            } else {
+                wheel_map(&w, &eff_preset, &s);
+            }
             const uint64_t t0 = now_us();
             const int rc = vpad_send(&s);
             pthread_mutex_lock(&g_snap_lock);

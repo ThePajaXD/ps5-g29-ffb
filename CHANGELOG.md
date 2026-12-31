@@ -2,6 +2,14 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.1.1] - 2026-12-31
+
+### Added
+- **Automatic DualSense Priority On Foot (`foot_yield = 1`):**
+  - When playing GTA VI with PS5's **Use Second Controller for Assistance** enabled (DualSense primary + G29 Assist), exiting a vehicle automatically mutes all G29 axes, pedals, buttons, FFB motors (`spring=0%`, `damper=0%`, `constant=OFF`), and LEDs so the DualSense has 100% interference-free control on foot.
+  - Entering any vehicle (`Car`, `Heavy`, `Bike`, `Boat/JetSki`, `Aircraft`) wakes the G29 and FFB back up in `< 0.4 s`.
+  - Includes a 10-second login grace window on connect or `PS` button press so user profile selection with `X`/D-pad always works.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added
