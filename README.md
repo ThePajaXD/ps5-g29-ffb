@@ -16,14 +16,15 @@ Built on top of [Shadow1363/WheelSupport](https://github.com/Shadow1363/WheelSup
   - Purely read-only (`mdbg_copyout`) via the game's ped-to-vehicle ECS lookup and `327`-model vehicle class table.
   - Automatically adapts physical steering lock, FFB weight, wave/bump response, and paddle bindings whenever you change vehicles:
 
-| Mode | GTA VI Classes | Physical Lock | Spring (0 -> 120 km/h) | Special Controls |
+| Mode | GTA VI Classes | Physical Lock | Steering Curve | Special Controls |
 |---|---|---:|---:|---|
-| **On Foot** | Walking / Swimming | `180°` | `14–18%` | Standard GTA6 |
-| **Car** | Super, Sports, Classics, Muscle, Coupes, Sedans, Compacts, Emergency | `240°` | `26–62%` | Paddles = `L1 / R1` |
-| **Heavy / SUV** | SUVs, Pickups, Off-Road, Vans, Trucks, Buses, Military, Industrial | `360°` | `36–74%` | Paddles = `L1 / R1` |
-| **Motorcycle** | Motorcycles, Bicycles | `140°` | `20–48%` | Paddles = Lean / Wheelie (`LS Up/Down`), Wheel `L2/R2` = `L1/R1` |
-| **Boat / Jet Ski** | Boats (incl. Jet Skis) | `160°` | `22–50%` | Amplified wave FFB + Paddles = Trim (`LS Up/Down`) |
-| **Aircraft** | Helicopters, Planes | `180°` | `36–46%` | Paddles = Pitch (`LS Up/Down`), Wheel `L2/R2` = Rudder (`L1/R1`) |
+| **On Foot** | Walking / Swimming | `180°` | `100%` | `foot_yield=1` -> DualSense 100% |
+| **Sport / Super** | Super, Sports, Classics, Muscle, Coupes, Emergency | `240°` (`±120°`) | `95%` | Paddles = `L1 / R1` |
+| **Car / SUV** | Sedans, Compacts, SUVs, Pickups, Off-Road, Vans | `270°` (`±135°`) | `100%` | Paddles = `L1 / R1` |
+| **Heavy / Truck** | Trucks, Buses, Military, Industrial, Utility, Trailers, Trains | `360°` (`±180°`) | `105%` | Paddles = `L1 / R1` |
+| **Motorcycle** | Motorcycles, Bicycles | `90°` (`±45°`) | `85%` | Paddles = Lean / Wheelie (`LS Up/Down`), Wheel `L2/R2` = `L1/R1` |
+| **Boat / Jet Ski** | Boats (incl. Jet Skis) | `120°` (`±60°`) | `90%` | Amplified wave FFB + Paddles = Trim (`LS Up/Down`) |
+| **Aircraft** | Helicopters, Planes | `150°` (`±75°`) | `95%` | Paddles = Pitch (`LS Up/Down`), Wheel `L2/R2` = Rudder (`L1/R1`) |
 
 - **On-the-Fly Manual Override (Works in Any PS5 Game):**
   - Press **`Plus + Minus`** together on the G29 to cycle `Auto (GTA VI)` -> `Car` -> `Heavy/SUV` -> `Motorcycle` -> `Boat/JetSki` -> `Aircraft` -> `Auto` with an on-screen PS5 notification.

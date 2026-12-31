@@ -31,9 +31,11 @@ typedef struct {
 typedef struct {
     const char *name;
     int range_deg;
-    int spring_lo;    /* % at 0 km/h (scaled by conf.spring / 45) */
-    int spring_hi;    /* % at >=120 km/h */
-    int damper_pct;   /* baseline damper % (scaled by conf.damper / 25) */
+    int steer_curve;  /* % linearity (85 = quicker near center for bikes, 100 = linear) */
+    int min_stick;    /* % stick jump to beat GTA deadzone */
+    int spring_lo;    /* % at 0 km/h (scaled by conf.spring / 55) */
+    int spring_hi;    /* % at >=100 km/h */
+    int damper_pct;   /* baseline damper % (scaled by conf.damper / 24) */
     float torque_mul; /* lateral/impact FFB multiplier */
     float wave_mul;   /* vertical bump/wave rumble multiplier */
     int pad_override; /* 0 = preset default, 1 = bike/water lean on paddles, 2 = aircraft pitch+rudder */

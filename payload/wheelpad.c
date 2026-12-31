@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.2.4"
+#define FFB_VERSION "0.2.5"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -1602,7 +1602,7 @@ static int run(void)
                 w.held &= ~(SRC_BIT(SRC_PLUS) | SRC_BIT(SRC_MINUS));
             if (combo_now && !combo_prev) {
                 if (manual_mode < 0)
-                    manual_mode = VEH_MODE_CAR;
+                    manual_mode = VEH_MODE_SPORT;
                 else if (++manual_mode >= VEH_MODE_COUNT)
                     manual_mode = -1;
                 if (manual_mode < 0) {

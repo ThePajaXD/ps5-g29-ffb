@@ -11,25 +11,25 @@ from pathlib import Path
 URL = "https://raw.githubusercontent.com/bizkut/OpenLeonidaLoader/main/LeonidaMenu/src/tables/decoded.c"
 OUT = Path(__file__).resolve().parent.parent / "payload" / "gta6_vehicles.h"
 
-# Map OpenLeonidaLoader's 24 GTA VI classes (0..23) to our 5 driving/FFB profiles
+# Map OpenLeonidaLoader's 24 GTA VI classes (0..23) to 6 tailored driving/FFB profiles
 CLASS_TO_MODE = {
-    0: "VEH_MODE_CAR",    # Super
-    1: "VEH_MODE_CAR",    # Sports
-    2: "VEH_MODE_CAR",    # Sports Classics
-    3: "VEH_MODE_CAR",    # Muscle
-    4: "VEH_MODE_CAR",    # Coupes
+    0: "VEH_MODE_SPORT",  # Super
+    1: "VEH_MODE_SPORT",  # Sports
+    2: "VEH_MODE_SPORT",  # Sports Classics
+    3: "VEH_MODE_SPORT",  # Muscle
+    4: "VEH_MODE_SPORT",  # Coupes
     5: "VEH_MODE_CAR",    # Sedans
     6: "VEH_MODE_CAR",    # Compacts
-    7: "VEH_MODE_HEAVY",  # SUVs
-    8: "VEH_MODE_HEAVY",  # Pickups
-    9: "VEH_MODE_HEAVY",  # Off-Road
-    10: "VEH_MODE_HEAVY", # Vans
+    7: "VEH_MODE_CAR",    # SUVs
+    8: "VEH_MODE_CAR",    # Pickups
+    9: "VEH_MODE_CAR",    # Off-Road
+    10: "VEH_MODE_CAR",   # Vans
     11: "VEH_MODE_BIKE",  # Motorcycles
     12: "VEH_MODE_BIKE",  # Bicycles
     13: "VEH_MODE_WATER", # Boats (incl. Jet Skis)
     14: "VEH_MODE_AIR",   # Helicopters
     15: "VEH_MODE_AIR",   # Planes
-    16: "VEH_MODE_CAR",   # Emergency
+    16: "VEH_MODE_SPORT", # Emergency
     17: "VEH_MODE_HEAVY", # Military
     18: "VEH_MODE_HEAVY", # Trucks
     19: "VEH_MODE_HEAVY", # Buses
@@ -71,12 +71,13 @@ def main():
         "",
         "typedef enum {",
         "    VEH_MODE_FOOT  = 0,",
-        "    VEH_MODE_CAR   = 1,",
-        "    VEH_MODE_HEAVY = 2,",
-        "    VEH_MODE_BIKE  = 3,",
-        "    VEH_MODE_WATER = 4,",
-        "    VEH_MODE_AIR   = 5,",
-        "    VEH_MODE_COUNT = 6,",
+        "    VEH_MODE_SPORT = 1,",
+        "    VEH_MODE_CAR   = 2,",
+        "    VEH_MODE_HEAVY = 3,",
+        "    VEH_MODE_BIKE  = 4,",
+        "    VEH_MODE_WATER = 5,",
+        "    VEH_MODE_AIR   = 6,",
+        "    VEH_MODE_COUNT = 7,",
         "} veh_mode_t;",
         "",
         "typedef struct {",

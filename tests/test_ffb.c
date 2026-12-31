@@ -15,28 +15,29 @@ static void test_vehicle_table(void)
     /* Known trailer hash verified live on PS5 */
     assert(gta6_classify_model(0x1644d1b5u, &cls) == VEH_MODE_HEAVY);
     assert(cls == 22);
-    /* Known Super car (first entry in kVeh) */
-    assert(gta6_classify_model(0x4ee74355u, &cls) == VEH_MODE_CAR);
+    /* Known Super car (first entry in kVeh) -> Sport / Super (240 deg) */
+    assert(gta6_classify_model(0x4ee74355u, &cls) == VEH_MODE_SPORT);
     assert(cls == 0);
     /* Unknown hash falls back safely to VEH_MODE_CAR */
     assert(gta6_classify_model(0xdeadbeefu, &cls) == VEH_MODE_CAR);
     assert(cls == 255);
-    /* Verify sorted order & all 5 vehicle modes represented */
+    /* Verify sorted order & all 6 driving modes represented */
     int counts[VEH_MODE_COUNT] = {0};
     for (size_t i = 0; i < sizeof(GTA6_VEHICLES) / sizeof(GTA6_VEHICLES[0]); i++) {
         if (i > 0)
             assert(GTA6_VEHICLES[i - 1].hash < GTA6_VEHICLES[i].hash);
-        assert(GTA6_VEHICLES[i].mode >= VEH_MODE_CAR && GTA6_VEHICLES[i].mode < VEH_MODE_COUNT);
+        assert(GTA6_VEHICLES[i].mode >= VEH_MODE_SPORT && GTA6_VEHICLES[i].mode < VEH_MODE_COUNT);
         counts[GTA6_VEHICLES[i].mode]++;
     }
-    assert(counts[VEH_MODE_CAR] > 50);
-    assert(counts[VEH_MODE_HEAVY] > 50);
+    assert(counts[VEH_MODE_SPORT] >= 50);
+    assert(counts[VEH_MODE_CAR] >= 80);
+    assert(counts[VEH_MODE_HEAVY] >= 60);
     assert(counts[VEH_MODE_BIKE] >= 20);
     assert(counts[VEH_MODE_WATER] >= 20);
     assert(counts[VEH_MODE_AIR] >= 20);
-    printf("PASS test_vehicle_table (327 hashes: car=%d heavy=%d bike=%d water=%d air=%d)\n",
-           counts[VEH_MODE_CAR], counts[VEH_MODE_HEAVY], counts[VEH_MODE_BIKE],
-           counts[VEH_MODE_WATER], counts[VEH_MODE_AIR]);
+    printf("PASS test_vehicle_table (327 hashes: sport=%d car=%d heavy=%d bike=%d water=%d air=%d)\n",
+           counts[VEH_MODE_SPORT], counts[VEH_MODE_CAR], counts[VEH_MODE_HEAVY],
+           counts[VEH_MODE_BIKE], counts[VEH_MODE_WATER], counts[VEH_MODE_AIR]);
 }
 
 static void test_conf_parser(void)
@@ -65,7 +66,8 @@ static void test_preset_overrides(void)
     base.steer_range = 240;
 
     veh_apply_preset_overrides(&base, VEH_MODE_WATER, 1, &eff);
-    assert(eff.steer_range == 160);
+    assert(eff.steer_range == 120);
+    assert(eff.steer_curve == 90);
     assert(eff.map[SRC_LEFT_PADDLE] == OUT_LS_UP);
     assert(eff.map[SRC_RIGHT_PADDLE] == OUT_LS_DOWN);
     assert(eff.map[SRC_L2_BUTTON] == PAD_L1);
@@ -73,6 +75,10 @@ static void test_preset_overrides(void)
     /* Base preset untouched */
     assert(base.steer_range == 240);
     assert(base.map[SRC_LEFT_PADDLE] == PAD_L1);
+
+    veh_apply_preset_overrides(&base, VEH_MODE_BIKE, 1, &eff);
+    assert(eff.steer_range == 90);
+    assert(eff.steer_curve == 85);
 
     veh_apply_preset_overrides(&base, VEH_MODE_HEAVY, 1, &eff);
     assert(eff.steer_range == 360);
@@ -172,7 +178,7 @@ static void test_ffb_synth(void)
     assert(o.const_active == 1);
     assert(o.const_force <= 222 && o.const_force >= 34);
 
-    /* Jet Ski wave roll -> smooth low-amplitude suspension/wave feel */
+    /* Jet Ski wave roll -> smooth low-amplitude suspension/wave feel (120 deg lock) */
     ffb_synth_reset(&s);
     memset(&tel, 0, sizeof(tel));
     tel.valid = 1;
@@ -181,8 +187,8 @@ static void test_ffb_synth(void)
     tel.speed_mps = 18.0f;
     tel.a_up = 14.0f;
     for (int i = 0; i < 3; i++)
-        ffb_synth_step(&s, &c, VEH_MODE_WATER, 160, &tel, 40000, 32768, 0.02f, &o);
-    assert(o.range_deg == 160);
+        ffb_synth_step(&s, &c, VEH_MODE_WATER, 120, &tel, 40000, 32768, 0.02f, &o);
+    assert(o.range_deg == 120);
     assert(o.const_active == 1 && o.const_force != 0x80);
     printf("PASS test_ffb_synth\n");
 }

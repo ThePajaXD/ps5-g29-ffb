@@ -2,6 +2,17 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.2.5] - 2026-12-31
+
+### Added & Improved (All 24 GTA VI Classes Audited & Tuned)
+- **Realistic Lock-to-Lock Angles & Curves Across All 327 Models (6 Driving Modes):**
+  - **Motorcycle / Bicycle (`90°`, `±45°`, `curve=85`):** true handlebar travel — zero arm-crossing or double-turning!
+  - **Boat / Jet Ski (`120°`, `±60°`, `curve=90`):** crisp agile jet-ski handlebars & speedboat helm.
+  - **Aircraft (`150°`, `±75°`, `curve=95`):** realistic flight yoke range with pitch paddles & rudder buttons.
+  - **Sport / Super / Muscle / Coupes / Emergency (`240°`, `±120°`, `curve=95`):** dedicated agile sports-car rack.
+  - **Car / SUV / Pickup / Off-Road / Vans (`270°`, `±135°`, `curve=100`):** moved SUVs, Pickups, Off-Road, and Vans out of `360°` Heavy Truck so everyday vehicles feel agile and natural.
+  - **Heavy / Truck / Bus / Military / Industrial (`360°`, `±180°`, `curve=105`):** authentic heavy-rig lock.
+
 ## [0.2.4] - 2026-12-31
 
 ### Added & Improved (Sim-Racing G29 Sweet Spot)

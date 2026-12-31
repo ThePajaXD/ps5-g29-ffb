@@ -49,15 +49,18 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
     "road = 65\n";
 
-/* Real-car caster profiles: low spring_lo when parked (real tires don't snap back at 0 km/h),
- * strong brisk spring_hi when rolling so releasing the wheel after a corner glides smoothly to 0 deg! */
+/* Real-car & handlebar profiles tailored per GTA VI class (327 models):
+ *   Bike = 90 deg (±45 deg, real handlebars!), Boat/JetSki = 120 deg (±60 deg),
+ *   Aircraft = 150 deg (±75 deg yoke), Sport/Super = 240 deg (±120 deg),
+ *   Car/SUV/Pickup = 270 deg (±135 deg), Heavy Truck/Bus = 360 deg (±180 deg). */
 static const veh_profile_t VEH_PROFILES[VEH_MODE_COUNT] = {
-    /* VEH_MODE_FOOT  */ {"On Foot",        180,  8, 14, 10, 0.00f, 0.00f, 0},
-    /* VEH_MODE_CAR   */ {"Car",            240, 10, 72, 24, 1.05f, 1.00f, 0},
-    /* VEH_MODE_HEAVY */ {"Heavy / SUV",    360, 12, 78, 32, 1.10f, 1.10f, 0},
-    /* VEH_MODE_BIKE  */ {"Motorcycle",     140, 10, 62, 18, 0.85f, 1.00f, 1},
-    /* VEH_MODE_WATER */ {"Boat / JetSki",  160, 14, 58, 22, 1.00f, 1.40f, 1},
-    /* VEH_MODE_AIR   */ {"Aircraft",       180, 38, 48, 22, 0.75f, 0.70f, 2},
+    /* VEH_MODE_FOOT  */ {"On Foot",        180, 100, 12,  8, 14, 10, 0.00f, 0.00f, 0},
+    /* VEH_MODE_SPORT */ {"Sport / Super",  240,  95, 12, 10, 72, 22, 1.08f, 1.00f, 0},
+    /* VEH_MODE_CAR   */ {"Car / SUV",      270, 100, 12, 11, 70, 26, 1.00f, 1.05f, 0},
+    /* VEH_MODE_HEAVY */ {"Heavy / Truck",  360, 105, 12, 14, 78, 34, 1.10f, 1.10f, 0},
+    /* VEH_MODE_BIKE  */ {"Motorcycle",      90,  85, 14, 10, 56, 16, 0.80f, 1.00f, 1},
+    /* VEH_MODE_WATER */ {"Boat / JetSki",  120,  90, 14, 14, 56, 20, 0.95f, 1.40f, 1},
+    /* VEH_MODE_AIR   */ {"Aircraft",       150,  95, 12, 38, 48, 22, 0.75f, 0.70f, 2},
 };
 
 static int clamp_i(int v, int lo, int hi)
@@ -140,8 +143,12 @@ void veh_apply_preset_overrides(const wheel_preset *base, veh_mode_t mode, int u
 {
     *out = *base;
     const veh_profile_t *vp = veh_profile_get(mode);
-    if (use_vehicle_range)
+    if (use_vehicle_range) {
         out->steer_range = vp->range_deg;
+        out->steer_curve = vp->steer_curve;
+        if (vp->min_stick > out->min_stick)
+            out->min_stick = vp->min_stick;
+    }
     if (vp->pad_override == 1 || vp->pad_override == 2) {
         out->map[SRC_LEFT_PADDLE] = OUT_LS_UP;
         out->map[SRC_RIGHT_PADDLE] = OUT_LS_DOWN;
