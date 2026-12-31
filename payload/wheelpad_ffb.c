@@ -337,40 +337,48 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
             s->bump_phase -= 628.3185f;
         const float road_detail = clamp_f(roll_tug + pothole_now + s->bump_amp * sinf(s->bump_phase), -0.20f, 0.20f);
 
-        /* 6c. Verified real crash / collision thud (sustained decel >18 m/s^2 + 0.45s cooldown) */
-        if (s->impact_cd <= 0.0f && (tel->a_fwd < -18.0f || fabsf(tel->a_lat) > 22.0f)) {
+        /* 6c. Verified collision thud (tuned for 140ms sliding window: normal braking stays > -9.5 m/s^2,
+         * medium taps/fender-benders start at -11.5 m/s^2, full head-on hits saturate cleanly at 52%) */
+        if (s->impact_cd <= 0.0f && (tel->a_fwd < -11.5f || fabsf(tel->a_lat) > 15.0f)) {
             float mag = 0.0f;
-            if (tel->a_fwd < -18.0f)
-                mag = clamp_f((-tel->a_fwd - 18.0f) / 30.0f, 0.18f, 0.48f);
-            if (fabsf(tel->a_lat) > 22.0f) {
-                float lm = clamp_f((fabsf(tel->a_lat) - 22.0f) / 26.0f, 0.18f, 0.45f);
+            if (tel->a_fwd < -11.5f)
+                mag = clamp_f((-tel->a_fwd - 11.5f) / 26.0f, 0.14f, 0.52f);
+            if (fabsf(tel->a_lat) > 15.0f) {
+                float lm = clamp_f((fabsf(tel->a_lat) - 15.0f) / 22.0f, 0.14f, 0.48f);
                 if (lm > mag) mag = lm;
             }
-            float dir = (fabsf(tel->a_lat) > 2.0f) ? (tel->a_lat > 0.0f ? -1.0f : 1.0f)
+            float dir = (fabsf(tel->a_lat) > 1.5f) ? (tel->a_lat > 0.0f ? -1.0f : 1.0f)
                                                    : (steer_u16 >= 32768u ? -1.0f : 1.0f);
             s->impact_amp = dir * mag;
             s->impact_t = 0.0f;
-            s->impact_cd = 0.45f;
+            s->impact_cd = 0.38f;
         }
         float impact_now = 0.0f;
         if (fabsf(s->impact_amp) > 0.01f) {
             s->impact_t += dt_s;
-            if (s->impact_t < 0.18f)
-                impact_now = s->impact_amp * sinf((s->impact_t / 0.18f) * 3.14159265f);
+            if (s->impact_t < 0.17f)
+                impact_now = s->impact_amp * sinf((s->impact_t / 0.17f) * 3.14159265f);
             else
                 s->impact_amp = 0.0f;
         }
 
         /* Active caster return assist: overcomes G29 gear friction near center so wheel finishes
-         * gliding cleanly to 0 deg after exiting a corner (2% deadband at center prevents hunting). */
+         * gliding cleanly to 0 deg after exiting a corner (2.5% deadband at center prevents hunting). */
         float caster_assist = 0.0f;
         if (tel->speed_mps > 1.5f && fabsf(steer_norm) > 0.025f && mode != VEH_MODE_AIR) {
             const float sn = steer_norm > 0.0f ? (steer_norm - 0.025f) : (steer_norm + 0.025f);
             caster_assist = clamp_f(-sn * 0.28f * caster_t, -0.24f, 0.24f);
         }
 
-        /* Combine SAT (profiled to clear G29 deadzone) + active caster return + suspension detail + crash thud */
+        /* Assetto Corsa Minimum Force (~8% smooth ramp) lifts subtle cornering SAT past G29 gear friction
+         * without creating a center notch. */
         float sat_prof = ffb_profile_curve(s->filt_lat) * 0.58f;
+        const float sat_abs = fabsf(sat_prof);
+        if (sat_abs > 0.012f) {
+            const float ramp = clamp_f((sat_abs - 0.012f) / 0.05f, 0.0f, 1.0f);
+            const float boost = 0.075f * ramp;
+            sat_prof = (sat_prof > 0.0f ? 1.0f : -1.0f) * (boost + (1.0f - boost) * sat_abs);
+        }
         float raw_total = (sat_prof + caster_assist + road_detail + impact_now) * gain;
         if (conf->invert_ffb)
             raw_total = -raw_total;

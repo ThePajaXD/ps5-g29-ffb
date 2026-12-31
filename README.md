@@ -40,13 +40,14 @@ Built on top of [Shadow1363/WheelSupport](https://github.com/Shadow1363/WheelSup
 Created automatically on first run. Edit over FTP and save — changes apply within 1 second:
 
 ```ini
-spring = 45       # Autocenter spring strength: 0..100
-damper = 25       # Hydraulic steering damper (weight & anti-oscillation): 0..100
-gain = 65         # Dynamic 6-DOF torque (cornering, drift, crashes, waves): 0..100
+spring = 55       # Real-car caster self-centering strength (light parked -> brisk rolling): 0..100
+damper = 24       # Inverse hydraulic damper (heavy tire scrub parked -> light at speed): 0..100
+gain = 72         # Dynamic 6-DOF FFB gain (SAT, understeer, Minimum Force, crashes): 0..100
+road = 65         # High-pass suspension pothole, kerb & road-surface cues: 0..100
 effects = 1       # 1 = enable dynamic motor slots (constant-force + damper), 0 = spring+range only
 auto_vehicle = 1  # 1 = GTA VI read-only auto vehicle detection & 6-DOF telemetry
 range = 0         # 0 = auto per vehicle/preset, or 40..900 manual lock-to-lock degrees
-leds = 1          # 1 = RPM/speed shift LEDs (flashes on hard crash)
+leds = 1          # 1 = flicker-free 6-speed tachometer shift LEDs
 invert_ffb = 0    # 1 = invert directional FFB torque if cornering pulls the opposite way
 foot_yield = 1    # 1 = yield to DualSense & mute FFB while on foot in GTA VI
 ```

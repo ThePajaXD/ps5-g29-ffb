@@ -152,7 +152,19 @@ static void test_ffb_synth(void)
     assert(abs((o.const_force - 128) + (normal_force - 128)) <= 6);
     c.invert_ffb = 0;
 
-    /* Hard crash impact -> smooth half-sine thump capped strictly at <=72% peak */
+    /* Medium fender-bender (-14 m/s^2) triggers crisp gear-safe thump; hard crash capped <=72% */
+    ffb_synth_reset(&s);
+    memset(&tel, 0, sizeof(tel));
+    tel.valid = 1;
+    tel.in_vehicle = 1;
+    tel.mode = VEH_MODE_CAR;
+    tel.speed_mps = 14.0f;
+    tel.a_fwd = -14.0f;
+    tel.a_lat = 3.0f;
+    for (int i = 0; i < 4; i++)
+        ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 0, 32768, 0.02f, &o);
+    assert(o.const_active == 1 && o.const_force < 0x76);
+
     tel.a_fwd = -40.0f;
     tel.a_lat = 20.0f;
     for (int i = 0; i < 5; i++)

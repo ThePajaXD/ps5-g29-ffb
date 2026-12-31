@@ -2,6 +2,12 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.2.4] - 2026-12-31
+
+### Added & Improved (Sim-Racing G29 Sweet Spot)
+- **Assetto Corsa-style Minimum Force (`7.5%` smooth ramp):** lifts subtle off-center cornering loads cleanly past the G29's helical-gear static friction floor without introducing a dead-center notch.
+- **Responsive Medium + Hard Collision Thuds (`-11.5 m/s²` / `15 m/s²` lateral):** fender-benders, traffic bumps, and wall scrapes now deliver a crisp proportional `170 ms` half-sine thump (`14%..52%`), safely capped to protect G29 gears while smooth braking remains untouched.
+
 ## [0.2.3] - 2026-12-31
 
 ### Added & Improved
