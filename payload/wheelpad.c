@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.3.0"
+#define FFB_VERSION "0.3.1"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -55,7 +55,7 @@
 #define SCAN_MS 1000        /* between looks for a wheel */
 #define RETRY_MS 15000      /* after a failed open: each one resets the wheel, which may recalibrate */
 #define KEEP_PAD_MS 10000   /* a wheel unplugged for less than this keeps its virtual pad */
-#define HOUSEKEEPING_MS 500 /* stop file, settings, presets and game checks */
+#define HOUSEKEEPING_MS 1000 /* stop file, settings, presets and game checks (1s cuts /data stat jitter) */
 #define STATS_MS 10000      /* timing line in the log */
 #define TITLE_MS 2000       /* between looks at which game is running */
 #define MAX_ERRORS 50       /* in a row */
@@ -1359,7 +1359,7 @@ static int run(void)
     memset(&motion, 0, sizeof(motion));
 
     uint64_t now = now_us();
-    uint64_t next_scan = 0, next_check = 0, next_send = now, next_ffb = now, last_ffb_us = now, lost_at = 0;
+    uint64_t next_scan = 0, next_check = 0, next_send = now, last_send_us = 0, next_ffb = now, last_ffb_us = now, lost_at = 0;
     uint64_t period = 1000000u / (unsigned)conf.send_hz;
     unsigned reports = 0, rate_reports = 0;
     uint64_t rate_since = now;
@@ -1494,9 +1494,10 @@ static int run(void)
             }
         }
 
+        int got_wheel = 0;
         if (g_usb >= 0) {
             uint8_t r[G29_REPORT_LEN];
-            int n = 0, got = 0;
+            int n = 0;
             for (int i = 0; i < 16 && (n = wheel_read(r)) > 0; i++) {
                 wheel_input w;
                 if (!g29_read(r, (size_t)n, &w))
@@ -1504,7 +1505,7 @@ static int run(void)
                 if (!reports++)
                     probe_log("wheel: first report received\n");
                 tm.reports++;
-                got = 1;
+                got_wheel = 1;
                 dial_report(&dial, &w);
                 latched |= w.held;
                 if (!have_input || memcmp(&w, &in, sizeof(w)))
@@ -1514,10 +1515,10 @@ static int run(void)
             }
             if (use_poll) {
                 /* poll() said "ready" but nothing came: if that keeps happening it isn't a real wake-up */
-                empty_in_row = got || n < 0 ? 0 : empty_in_row + 1;
+                empty_in_row = got_wheel || n < 0 ? 0 : empty_in_row + 1;
                 if (empty_in_row > 2000) {
                     use_poll = 0;
-                    probe_log("wheel: poll() keeps waking with no report; using the timer instead\n");
+                    probe_log("wheel: poll() keeps waking with no report; using 2ms low-latency timer\n");
                 }
             }
             if (n < 0) {
@@ -1541,64 +1542,19 @@ static int run(void)
             probe_notify("WheelPad: G29 disconnected. Plug it back in to carry on");
         }
 
-        /* 50 Hz 6-DOF telemetry & Force Feedback loop (100% read-only GTA VI ECS + G29 Interrupt OUT). */
-        if (g_usb >= 0 && now >= next_ffb) {
-            const float dt_s = (float)(now - last_ffb_us) * 1e-6f;
-            last_ffb_us = now;
-            next_ffb = now + 20000u;
-
-            if (g_ffb_conf.auto_vehicle && !strcmp(title, "PPSA38500") && game_pid > 1) {
-                (void)gta6_tel_poll(&tel_ctx, game_pid, now, &tel);
+        /* Ultra-low-latency DualSense update: runs BEFORE telemetry/FFB and flushes immediately
+         * whenever a fresh G29 USB report arrives (rate-limited to <= 500 Hz) or on the steady slot. */
+        const int fresh_send = got_wheel && changed_at && (now - last_send_us >= 2000u);
+        if (g_pad >= 0 && (now >= next_send || fresh_send)) {
+            if (now >= next_send) {
+                if (now - next_send > tm.late_max)
+                    tm.late_max = now - next_send;
+                tm.late_4ms += now - next_send > 4000;
+                next_send = now - next_send < period ? next_send + period : now + period;
             } else {
-                memset(&tel, 0, sizeof(tel));
-                tel.vclass = VEH_CLASS_SPORTS;
+                next_send = now + period;
             }
-
-            if (manual_idx >= 0) {
-                const veh_class_t mcls = MANUAL_CYCLE[manual_idx];
-                if (veh_class != mcls || !use_veh_range) {
-                    veh_class = mcls;
-                    use_veh_range = 1;
-                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
-                }
-            } else if (tel.valid) {
-                const veh_class_t target = tel.in_vehicle ? tel.vclass : VEH_CLASS_FOOT;
-                if (target != cand_class) {
-                    cand_class = target;
-                    cand_since = now;
-                } else if ((target != veh_class || !use_veh_range) && now - cand_since >= 350000u) {
-                    veh_class = target;
-                    use_veh_range = 1;
-                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
-                    const veh_profile_t *vp = veh_profile_get(veh_class);
-                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d gas_c=%d brk_c=%d%s)\n",
-                              vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range,
-                              eff_preset.gas_curve, eff_preset.brake_curve,
-                              (!tel.in_vehicle && g_ffb_conf.foot_yield) ? ", yielding to DualSense" : "");
-                    if (tel.in_vehicle)
-                        probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
-                    else if (g_ffb_conf.foot_yield)
-                        probe_notify("WheelPad FFB: On Foot (DualSense priority)");
-                }
-            } else if (use_veh_range) {
-                use_veh_range = 0;
-                veh_class = VEH_CLASS_SPORTS;
-                veh_apply_preset_overrides(&g_presets[active], veh_class, 0, &eff_preset);
-            }
-
-            if (g_wheel_pid == G29_PID_PS3 && g_tx_open) {
-                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
-                               in.pedal[0], in.pedal[1], in.steer, dt_s, &ffb_out);
-                g29_ffb_apply_output(&ffb_out, 0);
-            }
-        }
-
-        /* A steady update rate, always the newest wheel state. */
-        if (g_pad >= 0 && now >= next_send) {
-            if (now - next_send > tm.late_max)
-                tm.late_max = now - next_send;
-            tm.late_4ms += now - next_send > 4000;
-            next_send = now - next_send < period ? next_send + period : now + period;
+            last_send_us = now;
             wheel_input w = in;
             w.held = (w.held | latched) & ~(SRC_BIT(SRC_DIAL_CW) | SRC_BIT(SRC_DIAL_CCW));
             w.held |= dial_held(&dial, now / 1000);
@@ -1693,9 +1649,64 @@ static int run(void)
             }
         }
 
-        /* Sleep until the next update is due, waking at once if the wheel sends a report first. */
+        /* 50 Hz 6-DOF telemetry & Force Feedback runs AFTER vpad_send() so it never adds input latency. */
+        if (g_usb >= 0 && now >= next_ffb) {
+            const float dt_s = (float)(now - last_ffb_us) * 1e-6f;
+            last_ffb_us = now;
+            next_ffb = now + 20000u;
+
+            if (g_ffb_conf.auto_vehicle && !strcmp(title, "PPSA38500") && game_pid > 1) {
+                (void)gta6_tel_poll(&tel_ctx, game_pid, now, &tel);
+            } else {
+                memset(&tel, 0, sizeof(tel));
+                tel.vclass = VEH_CLASS_SPORTS;
+            }
+
+            if (manual_idx >= 0) {
+                const veh_class_t mcls = MANUAL_CYCLE[manual_idx];
+                if (veh_class != mcls || !use_veh_range) {
+                    veh_class = mcls;
+                    use_veh_range = 1;
+                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                }
+            } else if (tel.valid) {
+                const veh_class_t target = tel.in_vehicle ? tel.vclass : VEH_CLASS_FOOT;
+                if (target != cand_class) {
+                    cand_class = target;
+                    cand_since = now;
+                } else if ((target != veh_class || !use_veh_range) && now - cand_since >= 350000u) {
+                    veh_class = target;
+                    use_veh_range = 1;
+                    veh_apply_preset_overrides(&g_presets[active], veh_class, use_veh_range, &eff_preset);
+                    const veh_profile_t *vp = veh_profile_get(veh_class);
+                    probe_log("ffb: auto vehicle -> %s (model=0x%08x class=%u range=%d gas_c=%d brk_c=%d%s)\n",
+                              vp->name, tel.model_hash, tel.gta_class, eff_preset.steer_range,
+                              eff_preset.gas_curve, eff_preset.brake_curve,
+                              (!tel.in_vehicle && g_ffb_conf.foot_yield) ? ", yielding to DualSense" : "");
+                    if (tel.in_vehicle)
+                        probe_notify("WheelPad FFB: %s (%d deg)", vp->name, eff_preset.steer_range);
+                    else if (g_ffb_conf.foot_yield)
+                        probe_notify("WheelPad FFB: On Foot (DualSense priority)");
+                }
+            } else if (use_veh_range) {
+                use_veh_range = 0;
+                veh_class = VEH_CLASS_SPORTS;
+                veh_apply_preset_overrides(&g_presets[active], veh_class, 0, &eff_preset);
+            }
+
+            if (g_wheel_pid == G29_PID_PS3 && g_tx_open) {
+                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
+                               in.pedal[0], in.pedal[1], in.steer, dt_s, &ffb_out);
+                g29_ffb_apply_output(&ffb_out, 0);
+            }
+        }
+
+        /* Sleep until the next update is due; cap timer sleep at 2 ms when connected so fresh USB
+         * reports from the G29 are picked up and flushed to /dev/hid with sub-millisecond lag. */
         now = now_us();
         uint64_t wait = g_pad >= 0 ? (next_send > now ? next_send - now : 0) : 10000;
+        if (g_usb >= 0 && !use_poll && wait > 2000)
+            wait = 2000;
         if (g_usb < 0 && wait > 10000)
             wait = 10000;
         if (wait > 50000)

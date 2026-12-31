@@ -2,6 +2,16 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.3.1] - 2026-12-31
+
+### Performance & Ultra-Low Input Latency
+- **Event-Driven Immediate `vpad_send()` + `2 ms` USB Poll Cap + `250 Hz` Cadence:**
+  - Flushes fresh G29 USB reports to `/dev/hid` immediately (up to 500 Hz burst) instead of waiting for the next 8 ms timer slot, and caps timer wake sleep to `2 ms`.
+  - Reordered main loop so `wheel_read()` -> `vpad_send()` ALWAYS runs BEFORE `gta6_tel_poll()` / FFB synthesis (zero telemetry syscall delay on steering/pedal input).
+  - Reduced `/data` filesystem housekeeping polling (`500 ms -> 1000 ms`) to cut UFS stat jitter.
+- **Anti-Smoothing Quick-Turn Assist (`steer_speed = 10` cars / `16` bikes & jet skis):**
+  - Counteracts GTA VI's built-in DualSense stick steering filter during fast counter-steering and lane changes.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added & Improved (Full 24-Class GTA VI Vehicle Physics & Progressive Pedal Engine)

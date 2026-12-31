@@ -169,6 +169,9 @@ void veh_apply_preset_overrides(const wheel_preset *base, veh_class_t vclass, in
             out->gas_curve = vp->gas_curve;
         if (base->brake_curve == 100)
             out->brake_curve = vp->brake_curve;
+        /* Subtle quick-turn velocity assist cancels GTA VI's controller-stick steering smoothing lag */
+        if (base->steer_speed == 0)
+            out->steer_speed = (vp->pad_override == 1) ? 16 : 10;
     }
     if (vp->pad_override == 1 || vp->pad_override == 2) {
         out->map[SRC_LEFT_PADDLE] = OUT_LS_UP;
