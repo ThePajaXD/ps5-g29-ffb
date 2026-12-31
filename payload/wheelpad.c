@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.3.2"
+#define FFB_VERSION "0.3.3"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -749,6 +749,8 @@ int sceKernelGetAppInfo(pid_t pid, app_info_t *info);
 static pthread_mutex_t g_title_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_title[16]; /* "" while no game runs */
 static pid_t g_game_pid = -1;
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_pending_log[512]; /* formatted stats flushed on background thread (0ms real-time I/O stall!) */
 
 /* Any "ABCD12345" title ID except system apps (NPXS...), as padscan does. */
 static int looks_like_game(const char *t)
@@ -796,7 +798,7 @@ static void find_game(char *out, size_t cap, pid_t *pid_out)
     free(b);
 }
 
-/* Its own thread, so the process walk never holds up the wheel. */
+/* Its own thread, so process walks & periodic stats disk writes never stall the real-time wheel loop. */
 static void *title_thread(void *arg)
 {
     (void)arg;
@@ -808,8 +810,19 @@ static void *title_thread(void *arg)
         memcpy(g_title, t, sizeof(g_title));
         g_game_pid = gpid;
         pthread_mutex_unlock(&g_title_lock);
-        for (int i = 0; i < TITLE_MS / 100 && !g_quit; i++)
+        for (int i = 0; i < TITLE_MS / 100 && !g_quit; i++) {
+            char msg[512];
+            msg[0] = 0;
+            pthread_mutex_lock(&g_log_lock);
+            if (g_pending_log[0]) {
+                memcpy(msg, g_pending_log, sizeof(msg));
+                g_pending_log[0] = 0;
+            }
+            pthread_mutex_unlock(&g_log_lock);
+            if (msg[0])
+                probe_log("%s", msg);
             usleep(100000);
+        }
     }
     return NULL;
 }
@@ -1084,7 +1097,7 @@ static void g29_ffb_apply_output(const ffb_output_t *o, int force_log)
     if (o->range_deg != g_ffb_last_range)
         g29_ffb_set_range(o->range_deg);
     if (g_ffb_last_spring < 0 || (o->spring_pct == 0) != (g_ffb_last_spring == 0) ||
-        abs(o->spring_pct - g_ffb_last_spring) >= 3) {
+        abs(o->spring_pct - g_ffb_last_spring) >= 5) {
         g29_ffb_set_spring(o->spring_pct, force_log || g_ffb_last_spring < 0);
     }
     if (g_ffb_last_damper < 0 || (o->damper_pct == 0) != (g_ffb_last_damper == 0) ||
@@ -1149,15 +1162,18 @@ typedef struct {
     unsigned late_4ms;            /* sends more than 4 ms late */
 } timing;
 
-static void timing_log(timing *t, uint64_t now, int use_poll, int hz)
+static void timing_format(timing *t, uint64_t now, int use_poll, int hz, char *buf, size_t cap)
 {
     const double secs = (now - t->since) / 1e6;
     if (secs > 0)
-        probe_log("timing: %.0f wheel reports/s, %.0f pad updates/s (%d asked), wheel->pad lag avg %.1f ms max %.1f "
-                  "ms, pad call max %.2f ms, late max %.2f ms (%u over 4 ms), %s wake (%u wakes, %u empty), %u send errors\n",
-                  t->reports / secs, t->sends / secs, hz, t->lag_n ? t->lag_sum / 1000.0 / t->lag_n : 0.0,
-                  t->lag_max / 1000.0, t->ioctl_max / 1000.0, t->late_max / 1000.0, t->late_4ms, use_poll ? "poll" : "timer",
-                  t->wakes, t->idle_wakes, t->send_errors);
+        snprintf(buf, cap,
+                 "timing: %.0f wheel reports/s, %.0f pad updates/s (%d asked), wheel->pad lag avg %.1f ms max %.1f "
+                 "ms, pad call max %.2f ms, late max %.2f ms (%u over 4 ms), %s wake (%u wakes, %u empty), %u send errors\n",
+                 t->reports / secs, t->sends / secs, hz, t->lag_n ? t->lag_sum / 1000.0 / t->lag_n : 0.0,
+                 t->lag_max / 1000.0, t->ioctl_max / 1000.0, t->late_max / 1000.0, t->late_4ms, use_poll ? "poll" : "timer",
+                 t->wakes, t->idle_wakes, t->send_errors);
+    else if (cap)
+        buf[0] = 0;
     memset(t, 0, sizeof(*t));
     t->since = now;
 }
@@ -1368,7 +1384,8 @@ static int run(void)
     memset(&motion, 0, sizeof(motion));
 
     uint64_t now = now_us();
-    uint64_t next_scan = 0, next_check = 0, next_send = now, last_send_us = 0, next_ffb = now, last_ffb_us = now, lost_at = 0;
+    uint64_t next_scan = 0, next_check = 0, next_send = now, last_send_us = 0, next_tel = now, next_ffb = now,
+             last_ffb_us = now, lost_at = 0;
     uint64_t period = 1000000u / (unsigned)conf.send_hz;
     unsigned reports = 0, rate_reports = 0;
     uint64_t rate_since = now;
@@ -1455,20 +1472,26 @@ static int run(void)
             }
             pthread_mutex_unlock(&g_snap_lock);
             if (g_usb >= 0 && now - tm.since >= STATS_MS * 1000u) {
-                timing_log(&tm, now, use_poll, conf.send_hz);
+                char line[512];
+                timing_format(&tm, now, use_poll, conf.send_hz, line, sizeof(line));
                 if (g_wheel_pid == G29_PID_PS3) {
                     const veh_profile_t *vp = veh_profile_get(veh_class);
-                    probe_log("ffb: cls=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) susp=(%.2f,%.2f) ped=(%u,%u) range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
-                              vp->name, manual_idx < 0 ? "auto" : "manual",
-                              foot_yielding ? ",yield" : "",
-                              tel.valid ? (tel.in_vehicle ? "veh" : "foot") : "off",
-                              tel.model_hash, tel.speed_mps * 3.6f, tel.a_fwd, tel.a_lat, tel.a_up,
-                              tel.roll_rate, tel.pitch_rate, (unsigned)r2_peak, (unsigned)l2_peak,
-                              ffb_out.range_deg, ffb_out.spring_pct, ffb_out.damper_pct,
-                              ffb_out.const_force, g_ffb_tx_ok);
+                    const size_t used = strlen(line);
+                    snprintf(line + used, sizeof(line) - used,
+                             "ffb: cls=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) susp=(%.2f,%.2f) ped=(%u,%u) range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
+                             vp->name, manual_idx < 0 ? "auto" : "manual",
+                             foot_yielding ? ",yield" : "",
+                             tel.valid ? (tel.in_vehicle ? "veh" : "foot") : "off",
+                             tel.model_hash, tel.speed_mps * 3.6f, tel.a_fwd, tel.a_lat, tel.a_up,
+                             tel.roll_rate, tel.pitch_rate, (unsigned)r2_peak, (unsigned)l2_peak,
+                             ffb_out.range_deg, ffb_out.spring_pct, ffb_out.damper_pct,
+                             ffb_out.const_force, g_ffb_tx_ok);
                     r2_peak = 0;
                     l2_peak = 0;
                 }
+                pthread_mutex_lock(&g_log_lock);
+                memcpy(g_pending_log, line, sizeof(g_pending_log));
+                pthread_mutex_unlock(&g_log_lock);
             }
         }
 
@@ -1658,12 +1681,9 @@ static int run(void)
             }
         }
 
-        /* 50 Hz 6-DOF telemetry & Force Feedback runs AFTER vpad_send() so it never adds input latency. */
-        if (g_usb >= 0 && now >= next_ffb) {
-            const float dt_s = (float)(now - last_ffb_us) * 1e-6f;
-            last_ffb_us = now;
-            next_ffb = now + 20000u;
-
+        /* 50 Hz read-only GTA VI telemetry + 100 Hz silky FFB interpolation (runs AFTER vpad_send()). */
+        if (g_usb >= 0 && now >= next_tel) {
+            next_tel = now + 20000u;
             if (g_ffb_conf.auto_vehicle && !strcmp(title, "PPSA38500") && game_pid > 1) {
                 (void)gta6_tel_poll(&tel_ctx, game_pid, now, &tel);
             } else {
@@ -1702,12 +1722,15 @@ static int run(void)
                 veh_class = VEH_CLASS_SPORTS;
                 veh_apply_preset_overrides(&g_presets[active], veh_class, 0, &eff_preset);
             }
+        }
 
-            if (g_wheel_pid == G29_PID_PS3 && g_tx_open) {
-                ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
-                               in.pedal[0], in.pedal[1], in.steer, dt_s, &ffb_out);
-                g29_ffb_apply_output(&ffb_out, 0);
-            }
+        if (g_usb >= 0 && g_wheel_pid == G29_PID_PS3 && g_tx_open && now >= next_ffb) {
+            const float dt_s = (float)(now - last_ffb_us) * 1e-6f;
+            last_ffb_us = now;
+            next_ffb = now + 10000u; /* 100 Hz silky motor interpolation */
+            ffb_synth_step(&ffb_synth, &g_ffb_conf, veh_class, eff_preset.steer_range, &tel,
+                           in.pedal[0], in.pedal[1], in.steer, dt_s, &ffb_out);
+            g29_ffb_apply_output(&ffb_out, 0);
         }
 
         /* Sleep until the next update is due; cap timer sleep at 2 ms when connected so fresh USB

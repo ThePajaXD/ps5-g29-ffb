@@ -2,6 +2,17 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.3.3] - 2026-12-31
+
+### Fluidity & Real-Time Polish
+- **100 Hz Silky FFB Interpolation (`10 ms` Slot 0 updates) + Soft-Knee `tanh()` Compression:**
+  - Doubles motor smoothing cadence (`50 Hz -> 100 Hz`) while keeping read-only GTA VI telemetry at 50 Hz.
+  - Replaces hard peak clamping with sim-racing `tanh()` soft clipping so kerbs, potholes, and understeer detail remain felt even at peak safe torque (`safe_mode = 1`).
+- **Butter-Smooth Motorcycle & Bicycle Cornering:**
+  - Excludes rider body-lean `roll_rate` from pothole detection on 2-wheel classes so rapid S-curve leans never trigger false bump tugs.
+- **Zero-Stall Async Stats Logging & Spring Hysteresis (`>= 5%`):**
+  - Offloaded periodic `wheelpad.txt` disk writes to `title_thread` to eliminate the remaining `11–19 ms` 10-second UFS stall on the real-time steering thread, and widened hardware spring hysteresis (`3% -> 5%`) to remove subtle acceleration steps.
+
 ## [0.3.2] - 2026-12-31
 
 ### Hardware Protection (Recommended for 24V 3A PSUs & Repaired G29 Units)

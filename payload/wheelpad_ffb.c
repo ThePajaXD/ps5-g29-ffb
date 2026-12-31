@@ -329,10 +329,13 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
         sat_raw = clamp_f(sat_raw, -0.62f, 0.62f);
         s->filt_lat += (sat_raw - s->filt_lat) * 0.25f;
 
-        /* 6b. High-pass Suspension Road-Surface, Pothole & Kerb Feel (per-class road_mul) */
+        /* 6b. High-pass Suspension Road-Surface, Pothole & Kerb Feel (per-class road_mul).
+         * On Motorcycles & Bicycles, roll_rate is the rider leaning into corners — use pitch_hp + a_up
+         * only so fast S-curve lean transitions stay 100% butter-smooth without fake pothole tugs! */
+        const int is_two_wheel = (vclass == VEH_CLASS_MOTORCYCLES || vclass == VEH_CLASS_BICYCLES);
         s->slow_roll += (tel->roll_rate - s->slow_roll) * 0.14f;
         s->slow_pitch += (tel->pitch_rate - s->slow_pitch) * 0.14f;
-        const float roll_hp = tel->roll_rate - s->slow_roll;
+        const float roll_hp = is_two_wheel ? 0.0f : (tel->roll_rate - s->slow_roll);
         const float pitch_hp = tel->pitch_rate - s->slow_pitch;
         const float road_gain = ((float)conf->road / 65.0f) * vp->road_mul;
         const float speed_road = clamp_f(abs_spd / 8.0f, 0.25f, 1.0f);
@@ -439,14 +442,19 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
             thermal_scale = 1.0f - clamp_f((s->thermal_load - 0.28f) / 0.40f, 0.0f, 0.30f);
         }
 
+        /* Soft-knee tanh() compression (sim-racing standard: preserves kerb & understeer detail
+         * even near the safe_mode torque ceiling instead of hitting a flat hard-clipped wall!) */
         float raw_total = (sat_prof + caster_assist + road_detail + impact_now) * gain * thermal_scale;
         if (conf->invert_ffb)
             raw_total = -raw_total;
-        raw_total = clamp_f(raw_total, -force_cap, force_cap);
+        raw_total = force_cap * tanhf(raw_total / force_cap);
 
-        const float max_step = conf->safe_mode
-                                   ? ((fabsf(impact_now) > 0.04f) ? 0.11f : 0.045f)
-                                   : ((fabsf(impact_now) > 0.05f) ? 0.16f : 0.065f);
+        /* Scale slew-rate limit smoothly with dt_s (supports 100 Hz silky interpolation!) */
+        const float dt_scale = clamp_f(dt_s / 0.020f, 0.35f, 1.5f);
+        const float base_step = conf->safe_mode
+                                    ? ((fabsf(impact_now) > 0.04f) ? 0.11f : 0.045f)
+                                    : ((fabsf(impact_now) > 0.05f) ? 0.16f : 0.065f);
+        const float max_step = base_step * dt_scale;
         const float delta = raw_total - s->slew_force;
         if (delta > max_step)
             s->slew_force += max_step;
