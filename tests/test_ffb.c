@@ -57,7 +57,7 @@ static void test_conf_parser(void)
     assert(c.effects == 0 && c.auto_vehicle == 1 && c.range == 40 && c.leds == 0 && c.invert_ffb == 1 && c.foot_yield == 0);
 
     ffb_conf_parse(DEFAULT_FFB_CONF_TEXT, &c);
-    assert(c.spring == 55 && c.damper == 24 && c.gain == 72 && c.road == 65 && c.foot_yield == 1);
+    assert(c.spring == 42 && c.damper == 20 && c.gain == 52 && c.road == 50 && c.safe_mode == 1 && c.foot_yield == 1);
     printf("PASS test_conf_parser\n");
 }
 
@@ -140,7 +140,7 @@ static void test_ffb_synth(void)
     ffb_synth_step(&s, &c, VEH_CLASS_FOOT, 180, &tel, 50000, 0, 32768, 0.02f, &o);
     assert(o.spring_pct == 0 && o.damper_pct == 0 && o.led_mask == 0 && o.const_active == 0);
 
-    /* Super car high-speed right cornering -> brisk caster + low rolling damper + opposing leftward SAT */
+    /* Super car high-speed right cornering -> safe_mode caps spring <=48%, rolling damper <=14%, force <=46% */
     tel.in_vehicle = 1;
     tel.vclass = VEH_CLASS_SUPER;
     tel.speed_mps = 35.0f;
@@ -148,17 +148,17 @@ static void test_ffb_synth(void)
     tel.lat_vel = 4.0f;
     for (int i = 0; i < 15; i++)
         ffb_synth_step(&s, &c, VEH_CLASS_SUPER, 220, &tel, 50000, 0, 40000, 0.02f, &o);
-    assert(o.range_deg == 220 && o.spring_pct >= 70 && o.damper_pct <= 14);
-    assert(o.const_active == 1 && o.const_force < 0x68);
+    assert(o.range_deg == 220 && o.spring_pct >= 40 && o.spring_pct <= 48 && o.damper_pct <= 14);
+    assert(o.const_active == 1 && o.const_force < 0x74 && o.const_force >= 69); /* <=46% safe_mode cap! */
     uint8_t normal_force = o.const_force;
 
-    /* Parked (0 km/h) on Truck -> heavy tire scrub damper (>=45%), low parked spring (<=20%) */
+    /* Parked (0 km/h) on Truck -> safe_mode caps damper <=32%, low parked spring <=18% */
     tel.vclass = VEH_CLASS_TRUCKS;
     tel.speed_mps = 0.0f;
     tel.a_lat = 0.0f;
     tel.lat_vel = 0.0f;
     ffb_synth_step(&s, &c, VEH_CLASS_TRUCKS, 380, &tel, 0, 0, 40000, 0.02f, &o);
-    assert(o.spring_pct <= 20 && o.damper_pct >= 45);
+    assert(o.spring_pct <= 18 && o.damper_pct >= 26 && o.damper_pct <= 32);
 
     /* Bicycle at 12 m/s (~43 km/h) lights 4-5 LEDs thanks to per-class rpm_top_mps=14.5 */
     ffb_synth_reset(&s);
@@ -189,24 +189,24 @@ static void test_ffb_synth(void)
     c.invert_ffb = 1;
     for (int i = 0; i < 15; i++)
         ffb_synth_step(&s, &c, VEH_CLASS_SUPER, 220, &tel, 50000, 0, 40000, 0.02f, &o);
-    assert(o.const_force > 0x98);
+    assert(o.const_force > 0x8c);
     assert(abs((o.const_force - 128) + (normal_force - 128)) <= 6);
     c.invert_ffb = 0;
 
-    /* Medium collision (-14 m/s^2) & hard crash safety cap */
+    /* Medium collision (-14 m/s^2) & hard crash strictly capped <=46% in safe_mode */
     ffb_synth_reset(&s);
     tel.speed_mps = 14.0f;
     tel.a_fwd = -14.0f;
     tel.a_lat = 3.0f;
     for (int i = 0; i < 4; i++)
         ffb_synth_step(&s, &c, VEH_CLASS_SPORTS, 240, &tel, 0, 0, 32768, 0.02f, &o);
-    assert(o.const_active == 1 && o.const_force < 0x76);
+    assert(o.const_active == 1 && o.const_force < 0x7a);
 
     tel.a_fwd = -40.0f;
     tel.a_lat = 20.0f;
     for (int i = 0; i < 5; i++)
         ffb_synth_step(&s, &c, VEH_CLASS_SPORTS, 240, &tel, 0, 0, 32768, 0.02f, &o);
-    assert(o.const_force <= 222 && o.const_force >= 34);
+    assert(o.const_force <= 187 && o.const_force >= 69); /* <=46% motor/gear protection! */
     printf("PASS test_ffb_synth\n");
 }
 

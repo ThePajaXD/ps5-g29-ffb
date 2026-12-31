@@ -2,6 +2,14 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.3.2] - 2026-12-31
+
+### Hardware Protection (Recommended for 24V 3A PSUs & Repaired G29 Units)
+- **Motor & Helical-Gear Safe Mode (`safe_mode = 1` default ON in `ffb.conf`):**
+  - Stock G29 PSUs current-limit at `24V 1.75A`; with higher-current `24V 3A` adapters or freshly repaired H-bridges/motors, software ceilings are essential to keep RS-555 motors cool and gears shock-free.
+  - Enforces conservative ceilings (`spring <= 48%`, `damper <= 32%` parked / `<= 12%` rolling, `Slot 0 <= 46%`, crash thud `<= 34%`, road cues `<= 14%`), gentler slew rate (`0.045/tick`), and a 45 s RMS **thermal load guard** that trims sustained heavy torque by up to 30% automatically.
+  - Tuned conservative defaults: `spring = 42`, `damper = 20`, `gain = 52`, `road = 50`, `safe_mode = 1`.
+
 ## [0.3.1] - 2026-12-31
 
 ### Performance & Ultra-Low Input Latency

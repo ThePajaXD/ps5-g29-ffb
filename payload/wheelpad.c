@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.3.1"
+#define FFB_VERSION "0.3.2"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -929,9 +929,18 @@ static void install_files(void)
                 FILE *af = fopen(FFB_CONF_FILE, "a");
                 if (af) {
                     fputs("\n# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
-                          "road = 65\n", af);
+                          "road = 50\n", af);
                     fclose(af);
-                    probe_log("ffb: added road=65 to %s\n", FFB_CONF_FILE);
+                    probe_log("ffb: added road=50 to %s\n", FFB_CONF_FILE);
+                }
+            }
+            if (!strstr(ffb_txt, "safe_mode")) {
+                FILE *af = fopen(FFB_CONF_FILE, "a");
+                if (af) {
+                    fputs("\n# Motor/gear protection caps + thermal guard (recommended for 24V 3A PSU or repaired G29): 0 or 1\n"
+                          "safe_mode = 1\n", af);
+                    fclose(af);
+                    probe_log("ffb: added safe_mode=1 to %s\n", FFB_CONF_FILE);
                 }
             }
         }
@@ -1062,10 +1071,10 @@ static void load_ffb_conf(void)
         ffb_conf_parse(text, &g_ffb_conf);
     else
         g_ffb_conf = FFB_CONF_DEFAULT;
-    probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% road=%d%% fx=%d auto=%d range=%d leds=%d inv=%d yield=%d\n",
-              g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.road, g_ffb_conf.effects,
-              g_ffb_conf.auto_vehicle, g_ffb_conf.range, g_ffb_conf.leds, g_ffb_conf.invert_ffb,
-              g_ffb_conf.foot_yield);
+    probe_log("ffb: conf spring=%d%% damper=%d%% gain=%d%% road=%d%% safe=%d fx=%d auto=%d range=%d leds=%d inv=%d yield=%d\n",
+              g_ffb_conf.spring, g_ffb_conf.damper, g_ffb_conf.gain, g_ffb_conf.road, g_ffb_conf.safe_mode,
+              g_ffb_conf.effects, g_ffb_conf.auto_vehicle, g_ffb_conf.range, g_ffb_conf.leds,
+              g_ffb_conf.invert_ffb, g_ffb_conf.foot_yield);
 }
 
 static void g29_ffb_apply_output(const ffb_output_t *o, int force_log)

@@ -17,17 +17,20 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "# Save this file and changes apply within a second.\n"
     "# Create /data/wheelprobe/ffb_off to stay in PS4 mode (0xc260).\n"
     "\n"
-    "# Real-car caster self-centering spring strength: 0..100 (default 55)\n"
-    "spring = 55\n"
+    "# Real-car caster self-centering spring strength: 0..100 (default 42, cool & smooth)\n"
+    "spring = 42\n"
     "\n"
-    "# Hydraulic steering damper (heavy parked tire scrub -> light at speed for smooth unwind): 0..100\n"
-    "damper = 24\n"
+    "# Hydraulic steering damper (parked tire scrub -> light at speed): 0..100 (default 20)\n"
+    "damper = 20\n"
     "\n"
-    "# Dynamic 6-DOF Force Feedback gain (SAT, understeer, Minimum Force, crashes): 0..100\n"
-    "gain = 72\n"
+    "# Dynamic 6-DOF Force Feedback gain (SAT, understeer, Minimum Force, crashes): 0..100 (default 52)\n"
+    "gain = 52\n"
     "\n"
-    "# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100\n"
-    "road = 65\n"
+    "# Road surface, pothole & kerb feel (brief gear-safe suspension cues): 0..100 (default 50)\n"
+    "road = 50\n"
+    "\n"
+    "# Motor/gear protection caps + thermal guard (recommended for 24V 3A PSU or repaired G29): 0 or 1\n"
+    "safe_mode = 1\n"
     "\n"
     "# Enable dynamic FFB motor slots (constant-force + damper): 0 = off, 1 = on\n"
     "effects = 1\n"
@@ -148,6 +151,8 @@ void ffb_conf_parse(const char *text, ffb_conf_t *out)
                     out->foot_yield = val ? 1 : 0;
                 else if (!strcmp(key, "road"))
                     out->road = clamp_i(val, 0, 100);
+                else if (!strcmp(key, "safe_mode"))
+                    out->safe_mode = val ? 1 : 0;
             }
         }
         p = nl ? nl + 1 : p + len;
@@ -241,6 +246,12 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
     const float steer_norm = clamp_f(((float)steer_u16 - 32768.0f) / (out->range_deg * 0.5f * (65536.0f / 900.0f)),
                                      -1.0f, 1.0f);
 
+    const int spring_cap = conf->safe_mode ? 48 : 100;
+    const int damper_cap = conf->safe_mode ? 32 : 100;
+    const float force_cap = conf->safe_mode ? 0.46f : 0.72f;
+    const float crash_cap = conf->safe_mode ? 0.34f : 0.52f;
+    const float road_cap = conf->safe_mode ? 0.14f : 0.21f;
+
     /* 4. Real-car caster self-centering spring (per-class lo->hi curve, relaxed in reverse) */
     const int is_air = (vclass == VEH_CLASS_HELICOPTERS || vclass == VEH_CLASS_PLANES);
     const float caster_ref = fmaxf(vp->rpm_top_mps * 0.52f, 10.0f);
@@ -258,12 +269,12 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
         } else {
             base_sp = (float)vp->spring_lo + ((float)(vp->spring_hi - vp->spring_lo)) * caster_t;
         }
-        out->spring_pct = clamp_i((int)lroundf(base_sp * ((float)conf->spring / 55.0f)), 5, 100);
+        out->spring_pct = clamp_i((int)lroundf(base_sp * ((float)conf->spring / 55.0f)), 5, spring_cap);
     } else if (vclass == VEH_CLASS_FOOT && tel && tel->valid) {
-        out->spring_pct = clamp_i((int)lroundf((float)vp->spring_lo * ((float)conf->spring / 55.0f)), 5, 35);
+        out->spring_pct = clamp_i((int)lroundf((float)vp->spring_lo * ((float)conf->spring / 55.0f)), 5, 30);
     } else {
         const float mid = 0.65f * (float)vp->spring_hi;
-        out->spring_pct = clamp_i((int)lroundf(mid * ((float)conf->spring / 55.0f)), 5, 100);
+        out->spring_pct = clamp_i((int)lroundf(mid * ((float)conf->spring / 55.0f)), 5, spring_cap);
     }
 
     /* 5. Per-class inverse speed-dependent hydraulic damper (damper_park -> damper_roll) */
@@ -272,7 +283,7 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
     } else {
         const float roll_off = clamp_f(abs_spd / 9.5f, 0.0f, 1.0f); /* 0 -> 34 km/h */
         const float d_base = (float)vp->damper_park + ((float)(vp->damper_roll - vp->damper_park)) * roll_off;
-        out->damper_pct = clamp_i((int)lroundf(d_base * ((float)conf->damper / 24.0f)), 6, 100);
+        out->damper_pct = clamp_i((int)lroundf(d_base * ((float)conf->damper / 24.0f)), 6, damper_cap);
     }
 
     /* 6. Dynamic 6-DOF constant-force torque */
@@ -377,28 +388,28 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
         }
 
         const float road_detail = clamp_f(roll_tug + pothole_now + s->bump_amp * sinf(s->bump_phase) + abs_cue,
-                                          -0.21f, 0.21f);
+                                          -road_cap, road_cap);
 
-        /* 6c. Responsive medium & hard collision thud */
+        /* 6c. Responsive medium & hard collision thud (capped cleanly in safe_mode to protect gear teeth) */
         if (s->impact_cd <= 0.0f && (tel->a_fwd < -11.5f || fabsf(tel->a_lat) > 15.0f)) {
             float mag = 0.0f;
             if (tel->a_fwd < -11.5f)
-                mag = clamp_f((-tel->a_fwd - 11.5f) / 26.0f, 0.14f, 0.52f);
+                mag = clamp_f((-tel->a_fwd - 11.5f) / 26.0f, 0.12f, crash_cap);
             if (fabsf(tel->a_lat) > 15.0f) {
-                float lm = clamp_f((fabsf(tel->a_lat) - 15.0f) / 22.0f, 0.14f, 0.48f);
+                float lm = clamp_f((fabsf(tel->a_lat) - 15.0f) / 22.0f, 0.12f, crash_cap * 0.92f);
                 if (lm > mag) mag = lm;
             }
             float dir = (fabsf(tel->a_lat) > 1.5f) ? (tel->a_lat > 0.0f ? -1.0f : 1.0f)
                                                    : (steer_u16 >= 32768u ? -1.0f : 1.0f);
             s->impact_amp = dir * mag;
             s->impact_t = 0.0f;
-            s->impact_cd = 0.38f;
+            s->impact_cd = 0.42f;
         }
         float impact_now = 0.0f;
         if (fabsf(s->impact_amp) > 0.01f) {
             s->impact_t += dt_s;
-            if (s->impact_t < 0.17f)
-                impact_now = s->impact_amp * sinf((s->impact_t / 0.17f) * 3.14159265f);
+            if (s->impact_t < 0.19f)
+                impact_now = s->impact_amp * sinf((s->impact_t / 0.19f) * 3.14159265f);
             else
                 s->impact_amp = 0.0f;
         }
@@ -407,24 +418,35 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
         float caster_assist = 0.0f;
         if (tel->speed_mps > 1.5f && fabsf(steer_norm) > 0.025f && !is_air) {
             const float sn = steer_norm > 0.0f ? (steer_norm - 0.025f) : (steer_norm + 0.025f);
-            caster_assist = clamp_f(-sn * 0.28f * caster_t, -0.24f, 0.24f);
+            caster_assist = clamp_f(-sn * 0.24f * caster_t, -0.20f, 0.20f);
         }
 
-        /* 6e. Assetto Corsa Minimum Force (~7.5% smooth ramp) */
-        float sat_prof = ffb_profile_curve(s->filt_lat) * 0.58f;
+        /* 6e. Assetto Corsa Minimum Force (~7% smooth ramp) */
+        float sat_prof = ffb_profile_curve(s->filt_lat) * 0.56f;
         const float sat_abs = fabsf(sat_prof);
         if (sat_abs > 0.012f) {
             const float ramp = clamp_f((sat_abs - 0.012f) / 0.05f, 0.0f, 1.0f);
-            const float boost = 0.075f * ramp;
+            const float boost = 0.070f * ramp;
             sat_prof = (sat_prof > 0.0f ? 1.0f : -1.0f) * (boost + (1.0f - boost) * sat_abs);
         }
 
-        float raw_total = (sat_prof + caster_assist + road_detail + impact_now) * gain;
+        /* 6f. Thermal / continuous-current guard (60s RMS duty tracker protects RS-555 motors & 24V 3A H-bridge) */
+        const float inst_duty = clamp_f(fabsf(s->slew_force) + (float)out->spring_pct * 0.0045f, 0.0f, 1.0f);
+        s->thermal_load += (inst_duty * inst_duty - s->thermal_load) * clamp_f(dt_s / 45.0f, 0.0001f, 0.05f);
+        float thermal_scale = 1.0f;
+        if (conf->safe_mode && s->thermal_load > 0.28f) {
+            /* Smoothly trim up to 30% if sustained heavy load builds heat */
+            thermal_scale = 1.0f - clamp_f((s->thermal_load - 0.28f) / 0.40f, 0.0f, 0.30f);
+        }
+
+        float raw_total = (sat_prof + caster_assist + road_detail + impact_now) * gain * thermal_scale;
         if (conf->invert_ffb)
             raw_total = -raw_total;
-        raw_total = clamp_f(raw_total, -0.72f, 0.72f);
+        raw_total = clamp_f(raw_total, -force_cap, force_cap);
 
-        const float max_step = (fabsf(impact_now) > 0.05f) ? 0.16f : 0.065f;
+        const float max_step = conf->safe_mode
+                                   ? ((fabsf(impact_now) > 0.04f) ? 0.11f : 0.045f)
+                                   : ((fabsf(impact_now) > 0.05f) ? 0.16f : 0.065f);
         const float delta = raw_total - s->slew_force;
         if (delta > max_step)
             s->slew_force += max_step;

@@ -23,10 +23,11 @@ typedef struct {
     int leds;         /* 1 = RPM/speed shift LEDs enabled */
     int invert_ffb;   /* 0 = normal lateral torque direction, 1 = inverted */
     int foot_yield;   /* 1 = yield to DualSense & mute FFB when on foot in GTA VI */
-    int road;         /* Road surface / pothole / kerb suspension feel: 0..100 (default 65) */
+    int road;         /* Road surface / pothole / kerb suspension feel: 0..100 (default 50) */
+    int safe_mode;    /* 1 = motor/gear protection caps & thermal guard (recommended for 24V 3A / repaired G29) */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){55, 24, 72, 1, 1, 0, 1, 0, 1, 65})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){42, 20, 52, 1, 1, 0, 1, 0, 1, 50, 1})
 
 typedef struct {
     const char *name;
@@ -75,6 +76,7 @@ typedef struct {
     float pothole_amp;    /* brief single-pulse pothole/kerb thump (-1..+1) */
     float pothole_t;      /* elapsed time in current pothole pulse (s) */
     float slew_force;     /* slew-rate-limited output force (-1..+1) to prevent G29 gear rattle */
+    float thermal_load;   /* 60s exponential RMS motor duty estimator (0..1) for thermal protection */
     float filt_rpm;       /* smoothed 0..1 tachometer level for flicker-free shift LEDs */
     int led_lit;          /* hysteresis-stabilized 0..5 LED count */
 } ffb_synth_t;
