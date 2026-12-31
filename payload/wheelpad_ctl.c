@@ -80,7 +80,7 @@ int ctl_valid_title(const char *t)
 
 static void preset_file(char *path, size_t cap, const char *name)
 {
-    snprintf(path, cap, "presets/%s.conf", name);
+    snprintf(path, cap, "presets/%.23s.conf", name);
 }
 
 /* key and value of one settings line, comment and spaces removed; 0 if it has no "=". */
