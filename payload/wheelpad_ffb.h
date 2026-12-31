@@ -25,7 +25,7 @@ typedef struct {
     int foot_yield;   /* 1 = yield to DualSense & mute FFB when on foot in GTA VI */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){45, 32, 60, 1, 1, 0, 1, 0, 1})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){35, 28, 72, 1, 1, 0, 1, 0, 1})
 
 typedef struct {
     const char *name;
@@ -50,6 +50,8 @@ typedef struct {
     float a_lat;        /* lateral acceleration (m/s^2) */
     float a_up;         /* vertical acceleration (m/s^2) */
     float yaw_rate;     /* yaw angular velocity (rad/s) */
+    float roll_rate;    /* suspension roll rate d(right.z)/dt (left vs right wheel bump!) */
+    float pitch_rate;   /* suspension pitch rate d(fwd.z)/dt (bumps, crests, brake dive, waves) */
 } gta6_sample_t;
 
 typedef struct {

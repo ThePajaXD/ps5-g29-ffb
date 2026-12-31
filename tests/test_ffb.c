@@ -54,7 +54,7 @@ static void test_conf_parser(void)
     assert(c.invert_ffb == 1);
 
     ffb_conf_parse(DEFAULT_FFB_CONF_TEXT, &c);
-    assert(c.spring == 45 && c.damper == 32 && c.gain == 60 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
+    assert(c.spring == 35 && c.damper == 28 && c.gain == 72 && c.effects == 1 && c.auto_vehicle == 1 && c.range == 0);
     printf("PASS test_conf_parser\n");
 }
 
@@ -104,7 +104,7 @@ static void test_ffb_synth(void)
     assert(o.spring_pct > 0 && o.spring_pct <= 20);
     c.foot_yield = 1;
 
-    /* High-speed right cornering -> firmer spring + LEFTWARD opposing Self-Aligning Torque (< 0x80) */
+    /* High-speed right cornering -> subtle spring + inverse low damper + LEFTWARD SAT (< 0x80) */
     tel.in_vehicle = 1;
     tel.mode = VEH_MODE_CAR;
     tel.speed_mps = 32.0f;
@@ -112,27 +112,44 @@ static void test_ffb_synth(void)
     tel.lat_vel = 4.0f;
     for (int i = 0; i < 15; i++)
         ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 50000, 40000, 0.02f, &o);
-    assert(o.spring_pct >= 50);
+    assert(o.spring_pct >= 25 && o.spring_pct <= 45);
+    assert(o.damper_pct <= 22); /* inverse speed damper drops at speed! */
     assert(o.const_active == 1);
-    assert(o.const_force < 0x78); /* opposes right turn! */
+    assert(o.const_force < 0x70); /* strong profiled leftward SAT opposing right turn! */
     assert(o.led_mask > 0);
     uint8_t normal_force = o.const_force;
 
-    /* Inverted FFB flips sign around 0x80 (converges smoothly via slew limiter) */
+    /* Suspension roll bump (right wheel hit -> roll_rate > 0 -> leftward kick) */
+    ffb_synth_reset(&s);
+    memset(&tel, 0, sizeof(tel));
+    tel.valid = 1;
+    tel.in_vehicle = 1;
+    tel.mode = VEH_MODE_CAR;
+    tel.speed_mps = 15.0f;
+    tel.roll_rate = 0.45f;
+    ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 30000, 32768, 0.02f, &o);
+    assert(o.const_active == 1 && o.const_force < 0x80);
+
+    /* Restore high-speed cornering to test invert_ffb */
+    ffb_synth_reset(&s);
+    tel.speed_mps = 32.0f;
+    tel.a_lat = 10.0f;
+    tel.lat_vel = 4.0f;
+    tel.roll_rate = 0.0f;
     c.invert_ffb = 1;
     for (int i = 0; i < 15; i++)
         ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 50000, 40000, 0.02f, &o);
-    assert(o.const_force > 0x88);
+    assert(o.const_force > 0x90);
     assert(abs((o.const_force - 128) + (normal_force - 128)) <= 6);
     c.invert_ffb = 0;
 
-    /* Hard crash impact -> smooth half-sine thump capped strictly at <=68% peak */
+    /* Hard crash impact -> smooth half-sine thump capped strictly at <=72% peak */
     tel.a_fwd = -40.0f;
     tel.a_lat = 20.0f;
     for (int i = 0; i < 5; i++)
         ffb_synth_step(&s, &c, VEH_MODE_CAR, 240, &tel, 0, 32768, 0.02f, &o);
     assert(o.const_active == 1);
-    assert(o.const_force <= 216 && o.const_force >= 40);
+    assert(o.const_force <= 222 && o.const_force >= 34);
 
     /* Jet Ski wave roll -> smooth low-amplitude suspension/wave feel */
     ffb_synth_reset(&s);

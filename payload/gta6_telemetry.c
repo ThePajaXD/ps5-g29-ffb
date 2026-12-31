@@ -44,6 +44,9 @@ void gta6_tel_reset_kinematics(gta6_tel_ctx_t *ctx)
     ctx->sm_vx = ctx->sm_vy = ctx->sm_vz = 0.0f;
     ctx->sm_afwd = ctx->sm_alat = ctx->sm_aup = 0.0f;
     ctx->sm_yaw_rate = 0.0f;
+    ctx->have_rot = 0;
+    ctx->sm_roll_rate = 0.0f;
+    ctx->sm_pitch_rate = 0.0f;
     ctx->stall_ticks = 0;
 }
 
@@ -211,6 +214,8 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
                 ctx->sm_alat *= 0.60f;
                 ctx->sm_aup *= 0.60f;
                 ctx->sm_yaw_rate *= 0.60f;
+                ctx->sm_roll_rate *= 0.60f;
+                ctx->sm_pitch_rate *= 0.60f;
             }
             out->speed_mps = ctx->sm_vx * fx + ctx->sm_vy * fy + ctx->sm_vz * fz;
             out->lat_vel = ctx->sm_vx * rx + ctx->sm_vy * ry + ctx->sm_vz * rz;
@@ -218,9 +223,26 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
             out->a_lat = ctx->sm_alat;
             out->a_up = ctx->sm_aup;
             out->yaw_rate = ctx->sm_yaw_rate;
+            out->roll_rate = ctx->sm_roll_rate;
+            out->pitch_rate = ctx->sm_pitch_rate;
             return 1;
         }
     }
+
+    /* Direct suspension roll & pitch rate from 3x3 orientation matrix (zero position-aliasing!) */
+    if (ctx->have_rot && now_us > ctx->last_rot_us) {
+        const float rdt = (float)(now_us - ctx->last_rot_us) * 1e-6f;
+        if (rdt >= 0.008f && rdt <= 0.15f) {
+            const float rr = (rz - ctx->last_rz) / rdt;
+            const float pr = (fz - ctx->last_fz) / rdt;
+            ctx->sm_roll_rate += (rr - ctx->sm_roll_rate) * 0.45f;
+            ctx->sm_pitch_rate += (pr - ctx->sm_pitch_rate) * 0.45f;
+        }
+    }
+    ctx->last_rz = rz;
+    ctx->last_fz = fz;
+    ctx->last_rot_us = now_us;
+    ctx->have_rot = 1;
 
     /* Record genuine updated game-frame position into sliding ring buffer */
     ctx->stall_ticks = 0;
@@ -277,5 +299,7 @@ int gta6_tel_poll(gta6_tel_ctx_t *ctx, pid_t game_pid, uint64_t now_us, gta6_sam
     out->a_lat = ctx->sm_alat;
     out->a_up = ctx->sm_aup;
     out->yaw_rate = ctx->sm_yaw_rate;
+    out->roll_rate = ctx->sm_roll_rate;
+    out->pitch_rate = ctx->sm_pitch_rate;
     return 1;
 }

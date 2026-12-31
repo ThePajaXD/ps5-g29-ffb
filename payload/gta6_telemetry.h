@@ -40,6 +40,10 @@ typedef struct {
     float sm_vx, sm_vy, sm_vz;
     float sm_afwd, sm_alat, sm_aup;
     float sm_yaw_rate;
+    float last_rz, last_fz;
+    uint64_t last_rot_us;
+    int have_rot;
+    float sm_roll_rate, sm_pitch_rate;
     int stall_ticks;
 } gta6_tel_ctx_t;
 

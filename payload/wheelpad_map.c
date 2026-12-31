@@ -544,6 +544,7 @@ const builtin_preset BUILTIN_PRESETS[] = {
      "# On foot GTA aims with L2 and shoots with R2: the brake and gas pedals, or the\n"
      "# L2 and R2 buttons on the wheel.\n"
      "gas = r2\n"
+     "gas_full = 90        # full throttle cleanly before the pedal stop\n"
      "brake = l2\n"
      "brake_full = 85      # full brake a little before the pedal bottoms out\n"},
 };

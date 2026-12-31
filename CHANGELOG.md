@@ -2,6 +2,18 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.2.1] - 2026-12-31
+
+### Added & Improved (Community Physics FFB — inspired by ikt/GTAVManualTransmission)
+- **Direct Suspension Road-Surface & Kerb Feel (`roll_rate`, `pitch_rate`):**
+  - Reads left/right suspension roll (`d(right.z)/dt`) and pitch (`d(fwd.z)/dt`) directly from GTA VI's 3×3 vehicle orientation matrix (zero position-differentiation aliasing) so kerbs, potholes, uneven pavement, dirt, and Jet Ski waves tug left/right organically.
+- **Inverse Speed-Dependent Hydraulic Damper (`calculateDamper` principle):**
+  - Heavy static tire scrub when parked (`0 km/h`) dropping smoothly to light, agile damping above `43 km/h` so road detail and SAT are crisp instead of muddy.
+- **Understeer SAT Drop-Off & Profiled Response Curve (`GetProfiledFFBValue`):**
+  - Lightens steering torque up to 45% when front tires wash out at speed; applies `ikt`'s non-linear curve to overcome G29 gear friction on subtle forces while soft-clipping peaks.
+- **Subtle Centering Spring (`spring = 35`, `damper = 28`, `gain = 72`):**
+  - Lowers static hardware spring so real physics SAT, understeer, and suspension textures dominate the feel; adds `r2max` telemetry readout and `gas_full = 90` in built-in GTA6 preset.
+
 ## [0.2.0] - 2026-12-31
 
 ### Fixed & Improved (Silky Realistic FFB Overhaul)

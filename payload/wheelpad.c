@@ -44,7 +44,7 @@
 #include "wheelpad_ffb.h"
 #include "wheelpad_map.h"
 
-#define FFB_VERSION "0.2.0"
+#define FFB_VERSION "0.2.1"
 
 #define PID_FILE PROBE_DIR "/wheelpad.pid"
 #define CONF_FILE PROBE_DIR "/wheelpad.conf"
@@ -1325,6 +1325,7 @@ static int run(void)
     int foot_yielding = 0;
     int yield_neutral_sent = 0;
     uint32_t yield_last_btns = 0;
+    uint8_t r2_peak = 0;
     uint64_t login_grace_until = 0;
     wheel_preset eff_preset;
     memset(&eff_preset, 0, sizeof(eff_preset));
@@ -1431,13 +1432,15 @@ static int run(void)
                 timing_log(&tm, now, use_poll, conf.send_hz);
                 if (g_wheel_pid == G29_PID_PS3) {
                     const veh_profile_t *vp = veh_profile_get(veh_mode);
-                    probe_log("ffb: mode=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
+                    probe_log("ffb: mode=%s (%s%s) tel=%s veh=0x%08x spd=%.0fkm/h a=(%.1f,%.1f,%.1f) susp=(%.2f,%.2f) r2max=%u range=%d sp=%d%% dp=%d%% cf=0x%02x tx=%u\n",
                               vp->name, manual_mode < 0 ? "auto" : "manual",
                               foot_yielding ? ",yield" : "",
                               tel.valid ? (tel.in_vehicle ? "veh" : "foot") : "off",
                               tel.model_hash, tel.speed_mps * 3.6f, tel.a_fwd, tel.a_lat, tel.a_up,
+                              tel.roll_rate, tel.pitch_rate, (unsigned)r2_peak,
                               ffb_out.range_deg, ffb_out.spring_pct, ffb_out.damper_pct,
                               ffb_out.const_force, g_ffb_tx_ok);
+                    r2_peak = 0;
                 }
             }
         }
@@ -1636,6 +1639,8 @@ static int run(void)
                 yield_neutral_sent = 0;
                 yield_last_btns = 0;
                 wheel_map(&w, &eff_preset, &s);
+                if (s.r2 > r2_peak)
+                    r2_peak = s.r2;
             }
             const uint64_t t0 = now_us();
             const int rc = do_send ? vpad_send(&s) : 0;

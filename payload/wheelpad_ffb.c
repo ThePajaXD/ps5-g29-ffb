@@ -1,4 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Logitech G29 Force Feedback synthesizer incorporating community-proven sim-racing &
+ * GTAVManualTransmission (ikt) physics principles:
+ *   - Subtle centering spring so real Self-Aligning Torque (SAT) & understeer shine through
+ *   - Inverse speed-dependent hydraulic damper (heavy static tire scrub at 0 km/h -> crisp at speed)
+ *   - Understeer SAT drop-off when front grip washes out, oversteer counter-steer torque
+ *   - Profiled response curve overcoming G29 helical-gear static friction without peak clipping
+ *   - Direct suspension roll/pitch road-surface & kerb detail (left/right wheel asymmetry)
+ *   - Slew-rate limiter + smooth half-sine collision thud (zero gear rattle) */
 #include "wheelpad_ffb.h"
 
 #include <math.h>
@@ -11,14 +19,14 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "# Save this file and changes apply within a second.\n"
     "# Create /data/wheelprobe/ffb_off to stay in PS4 mode (0xc260).\n"
     "\n"
-    "# Autocenter spring strength: 0 (off) .. 100 (max)\n"
-    "spring = 45\n"
+    "# Subtle autocenter spring baseline (keep moderate so real SAT/understeer shines): 0..100\n"
+    "spring = 35\n"
     "\n"
-    "# Hydraulic steering damper (tire weight & anti-rattle): 0 .. 100\n"
-    "damper = 32\n"
+    "# Hydraulic steering damper (heavy when parked, lighter & crisper at speed): 0..100\n"
+    "damper = 28\n"
     "\n"
-    "# Dynamic 6-DOF Force Feedback gain (self-aligning torque, drift, crashes, waves): 0 .. 100\n"
-    "gain = 60\n"
+    "# Dynamic 6-DOF Force Feedback gain (SAT, understeer, suspension road feel, crashes): 0..100\n"
+    "gain = 72\n"
     "\n"
     "# Enable dynamic FFB motor slots (constant-force + damper): 0 = off, 1 = on\n"
     "effects = 1\n"
@@ -38,13 +46,14 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "# Yield control to DualSense & turn off FFB while on foot in GTA VI (use PS5 Assist Controller): 0 or 1\n"
     "foot_yield = 1\n";
 
+/* Keep spring_lo..spring_hi subtle so Slot 0 SAT + understeer + suspension feel come through clearly! */
 static const veh_profile_t VEH_PROFILES[VEH_MODE_COUNT] = {
-    /* VEH_MODE_FOOT  */ {"On Foot",        180, 14, 18, 10, 0.00f, 0.00f, 0},
-    /* VEH_MODE_CAR   */ {"Car",            240, 26, 60, 28, 1.00f, 0.65f, 0},
-    /* VEH_MODE_HEAVY */ {"Heavy / SUV",    360, 34, 68, 40, 1.05f, 0.75f, 0},
-    /* VEH_MODE_BIKE  */ {"Motorcycle",     140, 20, 46, 20, 0.80f, 0.75f, 1},
-    /* VEH_MODE_WATER */ {"Boat / JetSki",  160, 22, 48, 30, 0.95f, 1.35f, 1},
-    /* VEH_MODE_AIR   */ {"Aircraft",       180, 36, 46, 28, 0.70f, 0.55f, 2},
+    /* VEH_MODE_FOOT  */ {"On Foot",        180, 12, 16, 10, 0.00f, 0.00f, 0},
+    /* VEH_MODE_CAR   */ {"Car",            240, 14, 34, 28, 1.05f, 1.00f, 0},
+    /* VEH_MODE_HEAVY */ {"Heavy / SUV",    360, 20, 42, 38, 1.10f, 1.10f, 0},
+    /* VEH_MODE_BIKE  */ {"Motorcycle",     140, 14, 32, 20, 0.85f, 1.00f, 1},
+    /* VEH_MODE_WATER */ {"Boat / JetSki",  160, 16, 36, 26, 1.00f, 1.40f, 1},
+    /* VEH_MODE_AIR   */ {"Aircraft",       180, 28, 38, 26, 0.75f, 0.70f, 2},
 };
 
 static int clamp_i(int v, int lo, int hi)
@@ -55,6 +64,18 @@ static int clamp_i(int v, int lo, int hi)
 static float clamp_f(float v, float lo, float hi)
 {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* ikt's GetProfiledFFBValue: boosts subtle forces past G29 gear friction & soft-clips peaks. */
+static float ffb_profile_curve(float x)
+{
+    const float s = x < 0.0f ? -1.0f : 1.0f;
+    float a = clamp_f(fabsf(x), 0.0f, 1.0f);
+    if (a < 0.005f)
+        return 0.0f;
+    const float gamma = 0.75f;
+    float y = a + (1.0f - a) * (powf(a, gamma) * ((gamma + 1.0f) - gamma * a));
+    return s * clamp_f(y, 0.0f, 1.0f);
 }
 
 const veh_profile_t *veh_profile_get(veh_mode_t mode)
@@ -115,12 +136,7 @@ void veh_apply_preset_overrides(const wheel_preset *base, veh_mode_t mode, int u
     const veh_profile_t *vp = veh_profile_get(mode);
     if (use_vehicle_range)
         out->steer_range = vp->range_deg;
-    if (vp->pad_override == 1) {
-        out->map[SRC_LEFT_PADDLE] = OUT_LS_UP;
-        out->map[SRC_RIGHT_PADDLE] = OUT_LS_DOWN;
-        out->map[SRC_L2_BUTTON] = PAD_L1;
-        out->map[SRC_R2_BUTTON] = PAD_R1;
-    } else if (vp->pad_override == 2) {
+    if (vp->pad_override == 1 || vp->pad_override == 2) {
         out->map[SRC_LEFT_PADDLE] = OUT_LS_UP;
         out->map[SRC_RIGHT_PADDLE] = OUT_LS_DOWN;
         out->map[SRC_L2_BUTTON] = PAD_L1;
@@ -133,23 +149,18 @@ void ffb_synth_reset(ffb_synth_t *s)
     memset(s, 0, sizeof(*s));
 }
 
-/* Realistic simulated 6-speed tachometer level (0..1) from vehicle speed (m/s) + throttle. */
 static float synth_rpm_level(veh_mode_t mode, float abs_spd, float gas_t)
 {
     if (mode == VEH_MODE_WATER || mode == VEH_MODE_AIR) {
-        /* Boats / Jet Skis / Aircraft have single-drive continuous RPM */
         const float spd_n = clamp_f(abs_spd / 32.0f, 0.0f, 1.0f);
         return clamp_f(0.55f * spd_n + 0.45f * gas_t, 0.0f, 1.0f);
     }
-    /* Cars, Heavy/SUV, Bikes: realistic progressive shift bands (km/h) */
     static const float gear_top[6] = {10.5f, 18.0f, 26.0f, 35.0f, 45.0f, 62.0f};
     static const float gear_lo[6]  = {0.0f,   7.5f, 14.0f, 21.0f, 29.0f, 38.0f};
     int g = 0;
     while (g < 5 && abs_spd > gear_top[g])
         g++;
-    float band = (abs_spd - gear_lo[g]) / (gear_top[g] - gear_lo[g]);
-    band = clamp_f(band, 0.0f, 1.0f);
-    /* Blend softly with throttle when standing still or shifting */
+    float band = clamp_f((abs_spd - gear_lo[g]) / (gear_top[g] - gear_lo[g]), 0.0f, 1.0f);
     if (abs_spd < 2.0f)
         return gas_t * 0.65f;
     return clamp_f(0.75f * band + 0.25f * gas_t, 0.0f, 1.0f);
@@ -167,7 +178,7 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
     int want_range = conf->range > 0 ? conf->range : preset_range;
     out->range_deg = clamp_i(want_range, 40, 900);
 
-    /* 2. On-foot DualSense yield: silence motors & LEDs completely while walking */
+    /* 2. On-foot DualSense yield */
     if (conf->foot_yield && mode == VEH_MODE_FOOT && tel && tel->valid && !tel->in_vehicle) {
         ffb_synth_reset(s);
         out->spring_pct = 0;
@@ -178,39 +189,43 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
         return;
     }
 
-    /* 3. Speed ratio 0..1 (0 -> 36 m/s ~= 130 km/h) */
+    /* 3. Speed & normalized steering (-1 full left .. +1 full right) */
     const int have_tel = tel && tel->valid && tel->in_vehicle && mode != VEH_MODE_FOOT;
     const float abs_spd = have_tel ? fabsf(tel->speed_mps) : 0.0f;
     const float spd_t = clamp_f(abs_spd / 36.0f, 0.0f, 1.0f);
     const float gas_t = (float)gas_u16 / 65535.0f;
+    const float steer_norm = clamp_f(((float)steer_u16 - 32768.0f) / (out->range_deg * 0.5f * (65536.0f / 900.0f)),
+                                     -1.0f, 1.0f);
 
-    /* 4. Speed-sensitive autocenter spring (smooth, zero-rattle primary steering weight) */
+    /* 4. Subtle speed-sensitive autocenter spring (keeps center crisp without masking SAT) */
     if (conf->spring == 0) {
         out->spring_pct = 0;
     } else if (have_tel) {
         const float base_sp = (float)vp->spring_lo + ((float)(vp->spring_hi - vp->spring_lo)) * spd_t;
-        out->spring_pct = clamp_i((int)lroundf(base_sp * ((float)conf->spring / 45.0f)), 5, 100);
+        out->spring_pct = clamp_i((int)lroundf(base_sp * ((float)conf->spring / 35.0f)), 5, 100);
     } else if (mode == VEH_MODE_FOOT && tel && tel->valid) {
-        out->spring_pct = clamp_i((int)lroundf((float)vp->spring_lo * ((float)conf->spring / 45.0f)), 5, 40);
+        out->spring_pct = clamp_i((int)lroundf((float)vp->spring_lo * ((float)conf->spring / 35.0f)), 5, 35);
     } else {
         const float mid = 0.5f * (float)(vp->spring_lo + vp->spring_hi);
-        out->spring_pct = clamp_i((int)lroundf(mid * ((float)conf->spring / 45.0f)), 5, 100);
+        out->spring_pct = clamp_i((int)lroundf(mid * ((float)conf->spring / 35.0f)), 5, 100);
     }
 
-    /* 5. Hydraulic damper (progressive rubber-on-road resistance, eliminates helical gear chatter) */
+    /* 5. Inverse speed-dependent hydraulic damper (ikt formula: heavy tire scrub at 0 km/h,
+     * drops cleanly as speed rises above 35 km/h so road detail & SAT feel crisp, not muddy!) */
     if (!conf->effects || conf->damper == 0) {
         out->damper_pct = 0;
     } else {
-        const float d_base = (float)vp->damper_pct * (0.80f + 0.45f * spd_t);
-        out->damper_pct = clamp_i((int)lroundf(d_base * ((float)conf->damper / 25.0f)), 0, 100);
+        const float roll_off = clamp_f(abs_spd / 12.0f, 0.0f, 1.0f); /* 0 -> 43 km/h */
+        const float d_mult = 1.45f - 0.85f * roll_off;               /* 1.45x parked -> 0.60x at speed */
+        const float d_base = (float)vp->damper_pct * d_mult;
+        out->damper_pct = clamp_i((int)lroundf(d_base * ((float)conf->damper / 28.0f)), 8, 100);
     }
 
-    /* 6. Dynamic 6-DOF constant-force torque (helical-gear-safe & slew-rate-limited) */
+    /* 6. Dynamic 6-DOF constant-force torque (SAT + Understeer + Suspension Detail + Crashes) */
     if (s->impact_cd > 0.0f)
         s->impact_cd = fmaxf(0.0f, s->impact_cd - dt_s);
 
-    if (!conf->effects || conf->gain == 0 || !have_tel || abs_spd < 1.2f) {
-        /* Smoothly decay force to neutral 0x80 when stopped so gears never snap */
+    if (!conf->effects || conf->gain == 0 || !have_tel || abs_spd < 0.8f) {
         s->filt_lat *= 0.78f;
         s->bump_amp *= 0.70f;
         s->impact_amp *= 0.65f;
@@ -226,23 +241,61 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
     } else {
         const float gain = ((float)conf->gain / 100.0f) * vp->torque_mul;
 
-        /* 6a. Self-Aligning Torque (SAT):
-         * In GTA VI right-handed coords, turning RIGHT produces a_lat > 0 (+right).
-         * In Logitech G29 (hid-lg4ff), force > 0x80 pushes RIGHT and < 0x80 pushes LEFT.
-         * Therefore NEGATIVE sign resists the turn naturally and counter-steers into a drift! */
-        const float g_term = clamp_f(tel->a_lat / 13.0f, -0.55f, 0.55f);
-        const float slip_term = clamp_f(tel->lat_vel / 9.5f, -0.45f, 0.45f);
-        const float target_lat = clamp_f(-(0.68f * g_term + 0.32f * slip_term) * (0.25f + 0.75f * spd_t),
-                                         -0.50f, 0.50f);
-        s->filt_lat += (target_lat - s->filt_lat) * 0.22f;
+        /* 6a. Self-Aligning Torque (SAT) + Understeer Drop-Off:
+         * - Ground vehicles: lateral G + lateral slip oppose the turn & counter-steer into drifts.
+         * - Understeer: if steering hard (>55%) at speed (>10 m/s) while actual lateral G stays low,
+         *   lighten SAT by up to 45% so you feel front tires washing out!
+         * - Boats / Jet Skis (ikt PlayFFBWater): blend yaw_rate resistance with lateral G. */
+        float sat_raw = 0.0f;
+        if (mode == VEH_MODE_WATER) {
+            const float yaw_term = clamp_f(tel->yaw_rate / 1.8f, -0.60f, 0.60f);
+            const float g_term = clamp_f(tel->a_lat / 12.0f, -0.50f, 0.50f);
+            sat_raw = -(0.55f * g_term + 0.45f * yaw_term) * (0.25f + 0.75f * spd_t);
+        } else {
+            const float g_term = clamp_f(tel->a_lat / 11.5f, -0.65f, 0.65f);
+            const float slip_term = clamp_f(tel->lat_vel / 8.5f, -0.45f, 0.45f);
+            float understeer_mul = 1.0f;
+            if (abs_spd > 10.0f && fabsf(steer_norm) > 0.55f) {
+                /* Expected lateral G at speed; if real |a_lat| lags behind, front grip is washing out */
+                const float grip_ratio = clamp_f(fabsf(tel->a_lat) / 5.5f, 0.0f, 1.0f);
+                understeer_mul = 0.55f + 0.45f * grip_ratio;
+            }
+            sat_raw = -(0.68f * g_term + 0.32f * slip_term) * (0.22f + 0.78f * spd_t) * understeer_mul;
+        }
+        sat_raw = clamp_f(sat_raw, -0.60f, 0.60f);
+        s->filt_lat += (sat_raw - s->filt_lat) * 0.25f;
 
-        /* 6b. Real crash / collision thud (requires sustained >18 m/s^2 decel over 140ms window + 0.45s cooldown) */
+        /* 6b. Suspension Road-Surface & Kerb Detail (ikt calculateDetail analog from 3x3 matrix):
+         * - roll_rate = d(right.z)/dt: left wheel bump rolls right (+), tugging wheel left (-)!
+         * - pitch_rate = d(fwd.z)/dt: speed bumps, jump crests, brake dive, and Jet Ski waves.
+         * Pure orientation derivative = ZERO 45 FPS position aliasing! */
+        const float roll_kick = clamp_f(-tel->roll_rate * 0.42f * vp->wave_mul, -0.18f, 0.18f);
+        const float pitch_mag = fabsf(tel->pitch_rate);
+        if (pitch_mag > 0.10f) {
+            const float pm = clamp_f((pitch_mag - 0.10f) * 0.22f * vp->wave_mul, 0.02f, 0.14f);
+            if (pm > s->bump_amp)
+                s->bump_amp = pm;
+        }
+        if (fabsf(tel->a_up) > 5.0f) {
+            const float am = clamp_f(((fabsf(tel->a_up) - 5.0f) / 20.0f) * 0.16f * vp->wave_mul, 0.03f, 0.16f);
+            if (am > s->bump_amp)
+                s->bump_amp = am;
+        }
+        s->bump_amp *= expf(-dt_s / 0.14f);
+        if (s->bump_amp < 0.006f)
+            s->bump_amp = 0.0f;
+        s->bump_phase += dt_s * 78.0f; /* ~12.4 Hz smooth suspension roll */
+        if (s->bump_phase > 628.3185f)
+            s->bump_phase -= 628.3185f;
+        const float road_detail = roll_kick + s->bump_amp * sinf(s->bump_phase);
+
+        /* 6c. Verified real crash / collision thud (sustained decel >18 m/s^2 + 0.45s cooldown) */
         if (s->impact_cd <= 0.0f && (tel->a_fwd < -18.0f || fabsf(tel->a_lat) > 22.0f)) {
             float mag = 0.0f;
             if (tel->a_fwd < -18.0f)
-                mag = clamp_f((-tel->a_fwd - 18.0f) / 30.0f, 0.16f, 0.48f);
+                mag = clamp_f((-tel->a_fwd - 18.0f) / 30.0f, 0.18f, 0.48f);
             if (fabsf(tel->a_lat) > 22.0f) {
-                float lm = clamp_f((fabsf(tel->a_lat) - 22.0f) / 26.0f, 0.16f, 0.45f);
+                float lm = clamp_f((fabsf(tel->a_lat) - 22.0f) / 26.0f, 0.18f, 0.45f);
                 if (lm > mag) mag = lm;
             }
             float dir = (fabsf(tel->a_lat) > 2.0f) ? (tel->a_lat > 0.0f ? -1.0f : 1.0f)
@@ -253,38 +306,22 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
         }
         float impact_now = 0.0f;
         if (fabsf(s->impact_amp) > 0.01f) {
-            /* Smooth 180ms half-sine thump (zero sharp gear knock!) */
             s->impact_t += dt_s;
-            if (s->impact_t < 0.18f) {
+            if (s->impact_t < 0.18f)
                 impact_now = s->impact_amp * sinf((s->impact_t / 0.18f) * 3.14159265f);
-            } else {
+            else
                 s->impact_amp = 0.0f;
-            }
         }
 
-        /* 6c. Gentle suspension / kerb / Jet Ski wave roll (soft 13 Hz wave, capped <= 16% so gears stay silky) */
-        const float v_jolt = fabsf(tel->a_up);
-        if (v_jolt > 6.0f) {
-            const float bmag = clamp_f(((v_jolt - 6.0f) / 22.0f) * 0.16f * vp->wave_mul, 0.03f, 0.18f);
-            if (bmag > s->bump_amp)
-                s->bump_amp = bmag;
-        }
-        s->bump_amp *= expf(-dt_s / 0.15f);
-        if (s->bump_amp < 0.008f)
-            s->bump_amp = 0.0f;
-        s->bump_phase += dt_s * 82.0f; /* ~13 Hz smooth suspension/wave roll */
-        if (s->bump_phase > 628.3185f)
-            s->bump_phase -= 628.3185f;
-        const float ripple = s->bump_amp * sinf(s->bump_phase);
-
-        float raw_total = (s->filt_lat + impact_now + ripple) * gain;
+        /* Combine SAT (profiled to clear G29 deadzone) + suspension detail + crash thud */
+        float sat_prof = ffb_profile_curve(s->filt_lat) * 0.62f;
+        float raw_total = (sat_prof + road_detail + impact_now) * gain;
         if (conf->invert_ffb)
             raw_total = -raw_total;
-        raw_total = clamp_f(raw_total, -0.68f, 0.68f);
+        raw_total = clamp_f(raw_total, -0.72f, 0.72f);
 
-        /* 6d. Slew-rate limiter: prevents sudden steps that make G29 helical gears knock!
-         * Faster slew allowed only during a real impact thump; silky 0.05/tick during normal driving. */
-        const float max_step = (fabsf(impact_now) > 0.05f) ? 0.16f : 0.055f;
+        /* Helical-gear-safe slew limiter */
+        const float max_step = (fabsf(impact_now) > 0.05f) ? 0.16f : 0.065f;
         const float delta = raw_total - s->slew_force;
         if (delta > max_step)
             s->slew_force += max_step;
@@ -298,14 +335,13 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_mode_t mode, int
         out->const_active = 1;
     }
 
-    /* 7. Flicker-free RPM / Shift LEDs (smoothed + hysteresis, zero random flashing) */
+    /* 7. Flicker-free 6-speed tachometer Shift LEDs */
     if (!conf->leds) {
         s->led_lit = 0;
         out->led_mask = 0;
     } else {
         const float target_rpm = have_tel ? synth_rpm_level(mode, abs_spd, gas_t) : gas_t;
         s->filt_rpm += (target_rpm - s->filt_rpm) * 0.18f;
-        /* Schmitt-trigger hysteresis (±0.04) around each of the 5 LED thresholds */
         static const float thresh[5] = {0.16f, 0.34f, 0.52f, 0.70f, 0.86f};
         while (s->led_lit < 5 && s->filt_rpm > thresh[s->led_lit] + 0.04f)
             s->led_lit++;
