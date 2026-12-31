@@ -13,5 +13,5 @@ jobs:
       - name: Build and run FFB & vehicle table unit tests
         run: |
           cc -Wall -Wextra -Werror -O2 -Ipayload -o tests/test_ffb \
-            tests/test_ffb.c payload/wheelpad_ffb.c payload/wheelpad_map.c -lm
+            tests/test_ffb.c payload/wheelpad_ffb.c payload/wheelpad_map.c payload/wheelpad_web.c -lm
           ./tests/test_ffb

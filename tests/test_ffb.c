@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "../payload/wheelpad_ffb.h"
+#include "../payload/wheelpad_web.h"
 
 static void test_all_24_classes_and_327_models(void)
 {
@@ -57,7 +58,18 @@ static void test_conf_parser(void)
     assert(c.effects == 0 && c.auto_vehicle == 1 && c.range == 40 && c.leds == 0 && c.invert_ffb == 1 && c.foot_yield == 0);
 
     ffb_conf_parse(DEFAULT_FFB_CONF_TEXT, &c);
-    assert(c.spring == 42 && c.damper == 20 && c.gain == 52 && c.road == 50 && c.safe_mode == 1 && c.foot_yield == 1);
+    assert(c.spring == 42 && c.damper == 20 && c.gain == 52 && c.road == 50 &&
+           c.safe_mode == 1 && c.foot_yield == 1 && c.clutch_handbrake == 1);
+
+    /* Round-trip ffb_conf_format -> ffb_conf_parse */
+    char fmt[1024];
+    c.spring = 34;
+    c.clutch_handbrake = 0;
+    c.range = 270;
+    assert(ffb_conf_format(&c, fmt, sizeof(fmt)) > 80);
+    ffb_conf_t c2;
+    ffb_conf_parse(fmt, &c2);
+    assert(c2.spring == 34 && c2.clutch_handbrake == 0 && c2.range == 270 && c2.safe_mode == 1);
     printf("PASS test_conf_parser\n");
 }
 
@@ -120,6 +132,19 @@ static void test_pedal_curves_and_overrides(void)
     assert(eff.steer_range == 140 && eff.map[SRC_L2_BUTTON] == PAD_L1);
     veh_apply_preset_overrides(&base, VEH_CLASS_PLANES, 1, &eff);
     assert(eff.steer_range == 160 && eff.map[SRC_R2_BUTTON] == PAD_R1);
+
+    /* Clutch-as-handbrake (R1): active in cars/bikes at >=30%, off in planes & on foot */
+    veh_apply_preset_overrides(&base, VEH_CLASS_MUSCLE, 1, &eff);
+    veh_apply_clutch_handbrake(&base, VEH_CLASS_MUSCLE, 1, &eff);
+    assert(eff.map[SRC_CLUTCH] == PAD_R1);
+    in.pedal[0] = 0;
+    in.pedal[1] = 0;
+    in.pedal[2] = (uint16_t)(0.45 * 65535);
+    wheel_map(&in, &eff, &s);
+    assert((s.buttons & PAD_R1) != 0);
+    veh_apply_preset_overrides(&base, VEH_CLASS_PLANES, 1, &eff);
+    veh_apply_clutch_handbrake(&base, VEH_CLASS_PLANES, 1, &eff);
+    assert(eff.map[SRC_CLUTCH] == 0);
     printf("PASS test_pedal_curves_and_overrides (muscle_r2=%u < truck_r2=%u, super_l2=%u > bus_l2=%u, full=255)\n",
            muscle_r2, truck_r2, super_l2, bus_l2);
 }
@@ -228,6 +253,52 @@ static void test_g29_encoders(void)
     printf("PASS test_g29_encoders\n");
 }
 
+static int mock_apply_conf(void *ctx, const ffb_conf_t *c)
+{
+    *(ffb_conf_t *)ctx = *c;
+    return 0;
+}
+
+static void test_web_dashboard(void)
+{
+    ffb_web_snap_t snap;
+    memset(&snap, 0, sizeof(snap));
+    snprintf(snap.version, sizeof(snap.version), "0.4.0");
+    snap.wheel_connected = 1;
+    snap.ffb_native = 1;
+    snprintf(snap.title, sizeof(snap.title), "PPSA38500");
+    snprintf(snap.preset, sizeof(snap.preset), "gta6");
+    snprintf(snap.veh_name, sizeof(snap.veh_name), "Super");
+    snap.speed_kmh = 182.5f;
+    snap.range_deg = 220;
+    snap.conf = FFB_CONF_DEFAULT;
+
+    static char resp[WHEELPAD_WEB_MAX_RESP];
+    const char *req_html = "GET / HTTP/1.1\r\nHost: ps5\r\n\r\n";
+    size_t html_n = wheelpad_web_handle(req_html, strlen(req_html), &snap, NULL, NULL, resp, sizeof(resp));
+    assert(html_n > 1000 && strstr(resp, "200 OK") && strstr(resp, "ps5-g29-ffb Cockpit"));
+
+    const char *req_st = "GET /api/status HTTP/1.1\r\nHost: ps5\r\n\r\n";
+    size_t n = wheelpad_web_handle(req_st, strlen(req_st), &snap, NULL, NULL, resp, sizeof(resp));
+    assert(n > 100 && strstr(resp, "\"veh_name\":\"Super\"") && strstr(resp, "\"clutch_handbrake\":1"));
+
+    ffb_conf_t saved = FFB_CONF_DEFAULT;
+    const char *req_post = "POST /api/config HTTP/1.1\r\nContent-Length: 42\r\n\r\n"
+                           "spring=34&damper=14&gain=58&clutch_handbrake=0";
+    n = wheelpad_web_handle(req_post, strlen(req_post), &snap, mock_apply_conf, &saved, resp, sizeof(resp));
+    assert(n > 100 && strstr(resp, "200 OK") && saved.spring == 34 && saved.damper == 14 &&
+           saved.gain == 58 && saved.clutch_handbrake == 0 && saved.safe_mode == 1);
+
+    const char *req_404 = "GET /nope HTTP/1.1\r\nHost: ps5\r\n\r\n";
+    n = wheelpad_web_handle(req_404, strlen(req_404), &snap, NULL, NULL, resp, sizeof(resp));
+    assert(strstr(resp, "404 Not Found") != NULL);
+
+    /* Verify built-in racing presets (gt7, f1, racing) */
+    assert(BUILTIN_PRESET_COUNT >= 6);
+    printf("PASS test_web_dashboard (HTML=%zuB, API status/config, %zu built-in presets)\n", html_n,
+           BUILTIN_PRESET_COUNT);
+}
+
 int main(void)
 {
     test_all_24_classes_and_327_models();
@@ -235,6 +306,7 @@ int main(void)
     test_pedal_curves_and_overrides();
     test_ffb_synth();
     test_g29_encoders();
+    test_web_dashboard();
     printf("ALL TESTS PASSED\n");
     return 0;
 }

@@ -48,7 +48,10 @@ const char DEFAULT_FFB_CONF_TEXT[] =
     "invert_ffb = 0\n"
     "\n"
     "# Yield control to DualSense & turn off FFB while on foot in GTA VI (use PS5 Assist Controller): 0 or 1\n"
-    "foot_yield = 1\n";
+    "foot_yield = 1\n"
+    "\n"
+    "# Map G29 clutch pedal to handbrake (R1) for effortless drifting in cars/bikes: 0 or 1\n"
+    "clutch_handbrake = 1\n";
 
 /* Individual tuning for all 24 GTA VI vehicle classes + On Foot (index 24).
  * Fields: name, lock, steer_curve, min_stick, gas_curve, brake_curve,
@@ -153,10 +156,35 @@ void ffb_conf_parse(const char *text, ffb_conf_t *out)
                     out->road = clamp_i(val, 0, 100);
                 else if (!strcmp(key, "safe_mode"))
                     out->safe_mode = val ? 1 : 0;
+                else if (!strcmp(key, "clutch_handbrake"))
+                    out->clutch_handbrake = val ? 1 : 0;
             }
         }
         p = nl ? nl + 1 : p + len;
     }
+}
+
+size_t ffb_conf_format(const ffb_conf_t *c, char *out, size_t cap)
+{
+    const int n = snprintf(
+        out, cap,
+        "# ps5-g29-ffb configuration (Logitech G29 native mode 0xc24f)\n"
+        "# Saved automatically (or edit directly; applies within 1 second).\n\n"
+        "spring = %d\n"
+        "damper = %d\n"
+        "gain = %d\n"
+        "road = %d\n"
+        "safe_mode = %d\n"
+        "effects = %d\n"
+        "auto_vehicle = %d\n"
+        "range = %d\n"
+        "leds = %d\n"
+        "invert_ffb = %d\n"
+        "foot_yield = %d\n"
+        "clutch_handbrake = %d\n",
+        c->spring, c->damper, c->gain, c->road, c->safe_mode, c->effects,
+        c->auto_vehicle, c->range, c->leds, c->invert_ffb, c->foot_yield, c->clutch_handbrake);
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : (cap ? cap - 1 : 0);
 }
 
 void veh_apply_preset_overrides(const wheel_preset *base, veh_class_t vclass, int use_vehicle_profile,
@@ -184,6 +212,15 @@ void veh_apply_preset_overrides(const wheel_preset *base, veh_class_t vclass, in
         out->map[SRC_L2_BUTTON] = PAD_L1;
         out->map[SRC_R2_BUTTON] = PAD_R1;
     }
+}
+
+void veh_apply_clutch_handbrake(const wheel_preset *base, veh_class_t vclass, int enable, wheel_preset *out)
+{
+    if (!enable || !base || !out || base->map[SRC_CLUTCH] != 0)
+        return;
+    if (vclass == VEH_CLASS_HELICOPTERS || vclass == VEH_CLASS_PLANES || vclass == VEH_CLASS_FOOT)
+        return;
+    out->map[SRC_CLUTCH] = PAD_R1;
 }
 
 void ffb_synth_reset(ffb_synth_t *s)
@@ -233,6 +270,7 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
         out->const_force = 0x80u;
         out->const_active = 0;
         out->led_mask = 0;
+        out->thermal_pct = 0;
         return;
     }
 
@@ -482,6 +520,7 @@ void ffb_synth_step(ffb_synth_t *s, const ffb_conf_t *conf, veh_class_t vclass, 
             s->led_lit--;
         out->led_mask = (uint8_t)(s->led_lit > 0 ? ((1u << s->led_lit) - 1u) : 0u);
     }
+    out->thermal_pct = clamp_i((int)lroundf(sqrtf(fmaxf(0.0f, s->thermal_load)) * 100.0f), 0, 100);
 }
 
 /* ---------------------------------------------------------------- G29 native 7-byte encoders */

@@ -23,11 +23,12 @@ typedef struct {
     int leds;         /* 1 = RPM/speed shift LEDs enabled */
     int invert_ffb;   /* 0 = normal lateral torque direction, 1 = inverted */
     int foot_yield;   /* 1 = yield to DualSense & mute FFB when on foot in GTA VI */
-    int road;         /* Road surface / pothole / kerb suspension feel: 0..100 (default 50) */
-    int safe_mode;    /* 1 = motor/gear protection caps & thermal guard (recommended for 24V 3A / repaired G29) */
+    int road;             /* Road surface / pothole / kerb suspension feel: 0..100 (default 50) */
+    int safe_mode;        /* 1 = motor/gear protection caps & thermal guard (recommended for 24V 3A / repaired G29) */
+    int clutch_handbrake; /* 1 = map G29 clutch pedal to handbrake (R1) in ground/water vehicles */
 } ffb_conf_t;
 
-#define FFB_CONF_DEFAULT ((ffb_conf_t){42, 20, 52, 1, 1, 0, 1, 0, 1, 50, 1})
+#define FFB_CONF_DEFAULT ((ffb_conf_t){42, 20, 52, 1, 1, 0, 1, 0, 1, 50, 1, 1})
 
 typedef struct {
     const char *name;
@@ -88,16 +89,20 @@ typedef struct {
     uint8_t const_force;  /* 0x00..0xff, 0x80 = neutral */
     int const_active;     /* 1 = play Slot 0, 0 = stop Slot 0 */
     uint8_t led_mask;     /* 5-bit LED bitmask 0x00..0x1f */
+    int thermal_pct;      /* 0..100 motor thermal RMS load estimator */
 } ffb_output_t;
 
 extern const char DEFAULT_FFB_CONF_TEXT[];
 
 void ffb_conf_parse(const char *text, ffb_conf_t *out);
+size_t ffb_conf_format(const ffb_conf_t *c, char *out, size_t cap);
 const veh_profile_t *veh_profile_get(veh_class_t vclass);
 
 /* Applies per-class steering lock, curve, pedal curves, and paddle overrides onto a copy of base. */
 void veh_apply_preset_overrides(const wheel_preset *base, veh_class_t vclass, int use_vehicle_profile,
                                 wheel_preset *out);
+/* Maps G29 clutch pedal to handbrake (R1) in ground/water vehicles when enabled and unmapped in preset. */
+void veh_apply_clutch_handbrake(const wheel_preset *base, veh_class_t vclass, int enable, wheel_preset *out);
 
 /* Advances the 6-DOF FFB synthesizer by dt_s (typically 0.016..0.020 s). */
 void ffb_synth_reset(ffb_synth_t *s);

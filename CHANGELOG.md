@@ -2,6 +2,18 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.4.0] - 2026-12-31
+
+### Live Web Cockpit, Clutch Handbrake & Multi-Game Racing Presets
+- **Live Web Tuning & Telemetry Dashboard (`http://<PS5-IP>:26452`):**
+  - Dedicated background HTTP thread (`web_thread`, zero jitter added to the 250 Hz steering / 100 Hz FFB real-time loop).
+  - Mobile & Mac dark cockpit UI displaying real-time GTA VI vehicle class, speed, G-forces, steering angle, gas/brake/clutch bars, RPM LEDs, latency, and **24V 3A motor thermal load %**.
+  - 4 one-tap safe driving presets (`Seguro Diario`, `Sim Realista`, `Drift / Calle`, `Ultra Suave`) plus live sliders and toggles that apply immediately and auto-save to `/data/wheelprobe/ffb.conf`.
+- **Clutch-as-Handbrake (`clutch_handbrake = 1`):**
+  - Pressing the G29 left clutch pedal (>=30% travel) smoothly engages GTA VI's handbrake (`R1`) in cars, bikes, and boats for effortless drifting and J-turns without reaching for a button on the spinning wheel.
+- **Built-in PS5 Racing Presets:**
+  - Added ready-to-play `gt7` (Gran Turismo 7), `f1` (F1 23/24/25), and `racing` (The Crew Motorfest / NFS Unbound) presets alongside `gta6`.
+
 ## [0.3.3] - 2026-12-31
 
 ### Fluidity & Real-Time Polish

@@ -557,6 +557,54 @@ const builtin_preset BUILTIN_PRESETS[] = {
      "gas_full = 78        # full throttle cleanly before the pedal stop\n"
      "brake = l2\n"
      "brake_full = 80      # full brake right at the G29 rubber bumper\n"},
+    {"gt7",
+     "# WheelPad preset: Gran Turismo 7 (PS5 & PS4 title IDs).\n"
+     "title = PPSA01316\n"
+     "title = PPSA01317\n"
+     "title = PPSA01318\n"
+     "title = CUSA24767\n"
+     "title = CUSA24768\n"
+     "title = CUSA24769\n"
+     "\n"
+     "steer_range = 360\n"
+     "steer_dead = 1\n"
+     "min_stick = 0\n"
+     "steer_curve = 100\n"
+     "gas = r2\n"
+     "gas_full = 78\n"
+     "brake = l2\n"
+     "brake_full = 80\n"
+     "left_paddle = square\n"
+     "right_paddle = cross\n"},
+    {"f1",
+     "# WheelPad preset: F1 23 / F1 24 / F1 25.\n"
+     "title = PPSA10025\n"
+     "title = PPSA16122\n"
+     "title = PPSA23073\n"
+     "\n"
+     "steer_range = 300\n"
+     "steer_dead = 1\n"
+     "min_stick = 0\n"
+     "steer_curve = 95\n"
+     "gas = r2\n"
+     "gas_full = 78\n"
+     "brake = l2\n"
+     "brake_full = 80\n"
+     "left_paddle = square\n"
+     "right_paddle = cross\n"},
+    {"racing",
+     "# WheelPad preset: The Crew Motorfest & NFS Unbound.\n"
+     "title = PPSA04109\n"
+     "title = PPSA09545\n"
+     "\n"
+     "steer_range = 270\n"
+     "steer_dead = 1\n"
+     "min_stick = 8\n"
+     "steer_curve = 95\n"
+     "gas = r2\n"
+     "gas_full = 78\n"
+     "brake = l2\n"
+     "brake_full = 80\n"},
 };
 const size_t BUILTIN_PRESET_COUNT = sizeof(BUILTIN_PRESETS) / sizeof(BUILTIN_PRESETS[0]);
 
