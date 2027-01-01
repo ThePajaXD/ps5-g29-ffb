@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../payload/wheelpad_ctl.h"
 #include "../payload/wheelpad_ffb.h"
 #include "../payload/wheelpad_web.h"
 
@@ -313,10 +314,73 @@ static void test_web_dashboard(void)
     n = wheelpad_web_handle(req_404, strlen(req_404), &snap, NULL, NULL, resp, sizeof(resp));
     assert(strstr(resp, "404 Not Found") != NULL);
 
+    /* Malformed / truncated / overlong HTTP edge cases for ASan+UBSan */
+    const char *req_bad = "POST /api/config HTTP/1.1\r\nHost: ps5\r\n\r\n";
+    n = wheelpad_web_handle(req_bad, strlen(req_bad), &snap, mock_apply_conf, &saved, resp, sizeof(resp));
+    assert(strstr(resp, "400 Bad Request") != NULL);
+
+    n = wheelpad_web_handle("SHORT", 5, &snap, NULL, NULL, resp, sizeof(resp));
+    assert(strstr(resp, "400 Bad Request") != NULL);
+
     /* Verify built-in racing presets (gt7, f1, racing) */
     assert(BUILTIN_PRESET_COUNT >= 6);
     printf("PASS test_web_dashboard (HTML=%zuB, API status/config, %zu built-in presets)\n", html_n,
            BUILTIN_PRESET_COUNT);
+}
+
+static int mock_ctl_read(void *ctx, const char *file, char *buf, size_t cap)
+{
+    (void)ctx;
+    if (!strcmp(file, "presets/default.conf")) {
+        int n = snprintf(buf, cap, "steer_range = 360\n");
+        return n > 0 ? n : -1;
+    }
+    return -1;
+}
+static int mock_ctl_write(void *ctx, const char *file, const char *text) { (void)ctx; (void)file; (void)text; return 0; }
+static int mock_ctl_remove(void *ctx, const char *file) { (void)ctx; (void)file; return 0; }
+static int mock_ctl_list(void *ctx, char names[][PRESET_NAME_LEN], int max)
+{
+    (void)ctx;
+    if (max < 1) return 0;
+    snprintf(names[0], PRESET_NAME_LEN, "default");
+    return 1;
+}
+static void mock_ctl_status(void *ctx, wheelpad_status *st)
+{
+    (void)ctx;
+    memset(st, 0, sizeof(*st));
+    st->wheel = 1;
+    snprintf(st->title, sizeof(st->title), "PPSA38500");
+    snprintf(st->active, sizeof(st->active), "gta6");
+    snprintf(st->mode, sizeof(st->mode), "auto");
+    st->in.steer = 32768;
+}
+static void mock_ctl_noop(void *ctx) { (void)ctx; }
+
+static void test_ctl_protocol(void)
+{
+    const ctl_store store = {NULL, mock_ctl_read, mock_ctl_write, mock_ctl_remove, mock_ctl_list,
+                             mock_ctl_status, mock_ctl_noop, mock_ctl_noop};
+    char out[4096];
+    size_t n = wheelpad_ctl_handle(&store, "STATUS\n", 7, out, sizeof(out));
+    assert(n > 10 && strncmp(out, "OK\n", 3) == 0 && strstr(out, "title=PPSA38500"));
+
+    n = wheelpad_ctl_handle(&store, "LIST\n", 5, out, sizeof(out));
+    assert(n > 3 && strstr(out, "default\t") != NULL);
+
+    /* Reject traversal / bad preset names & invalid title IDs */
+    n = wheelpad_ctl_handle(&store, "GET ../secret\n", 14, out, sizeof(out));
+    assert(strncmp(out, "ERR ", 4) == 0);
+    n = wheelpad_ctl_handle(&store, "DELETE default\n", 15, out, sizeof(out));
+    assert(strncmp(out, "ERR ", 4) == 0);
+    n = wheelpad_ctl_handle(&store, "ASSIGN BADID default\n", 21, out, sizeof(out));
+    assert(strncmp(out, "ERR ", 4) == 0);
+    /* Embedded NUL byte must be rejected cleanly */
+    const char nul_req[8] = {'S', 'T', 'A', '\0', 'T', 'U', 'S', '\n'};
+    n = wheelpad_ctl_handle(&store, nul_req, sizeof(nul_req), out, sizeof(out));
+    assert(strncmp(out, "ERR ", 4) == 0);
+    printf("PASS test_ctl_protocol\n");
 }
 
 int main(void)
@@ -327,6 +391,7 @@ int main(void)
     test_ffb_synth();
     test_g29_encoders();
     test_web_dashboard();
+    test_ctl_protocol();
     printf("ALL TESTS PASSED\n");
     return 0;
 }
