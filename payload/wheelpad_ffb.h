@@ -9,6 +9,8 @@
 #include "gta6_vehicles.h"
 #include "wheelpad_map.h"
 
+#define FFB_VERSION "0.4.2"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

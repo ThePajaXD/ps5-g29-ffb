@@ -19,7 +19,7 @@ Built on top of [Shadow1363/WheelSupport](https://github.com/Shadow1363/WheelSup
 
 ## Key Features
 
-- **Native G29 Force Feedback on PS5 (Universal, `v0.4.0`):**
+- **Native G29 Force Feedback on PS5 (Universal, `v0.4.2`):**
   - Automatically switches Logitech G29 from PS4 (`0xc260`) or PS3 compat (`0xc294`) to native FFB mode (`0xc24f`).
   - Dual-endpoint FreeBSD USB (`EP 0x81` IN + queued non-blocking `EP 0x01` OUT) with **250 Hz event-driven input** (`0.0 ms` avg / `1.0 ms` max wheel-to-pad lag, `0` send errors) and **100 Hz silky FFB interpolation** with sim-racing `tanh()` soft-knee compression.
   - **Hardware & Motor Protection (`safe_mode = 1`):** strict torque/spring/damper caps and a 45 s RMS thermal guard designed for 24V 3A PSUs and repaired G29 gearboxes.

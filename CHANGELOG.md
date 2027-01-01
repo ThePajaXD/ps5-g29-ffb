@@ -2,6 +2,12 @@
 
 All notable changes to **ps5-g29-ffb** will be documented in this file.
 
+## [0.4.2] - 2027-01-01
+
+### Compiler, Sanitizer & Buffer Safety Hardening
+- **ASan + UBSan Host CI (`tests/test_ffb.c`, `.github/workflows/test.yml`):** Added comprehensive host unit tests for the control protocol (`wheelpad_ctl.c`) and malformed HTTP / CSRF / `safe_mode` guard edge cases, executed under `-fsanitize=address,undefined` alongside `-O2 -Wall -Wextra -Werror`.
+- **Buffer-Safety Fixes (`probe_common.c`, `wheelpad_ctl.c`, `wheelpad_ffb.h`):** Fixed potential `stamp[16]` over-read on multi-day uptimes in `probe_common.c`, bounded `preset_file()` formatting for GCC `-Werror=format-truncation`, and unified `FFB_VERSION` into a single definition in `wheelpad_ffb.h`.
+
 ## [0.4.1] - 2026-12-31
 
 ### Stability, Real-Time Isolation & 24V 3A Hardware Protection

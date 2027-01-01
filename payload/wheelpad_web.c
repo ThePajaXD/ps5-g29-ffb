@@ -190,7 +190,7 @@ static size_t format_status_json(const ffb_web_snap_t *s, char *buf, size_t cap)
 {
     const ffb_conf_t *c = &s->conf;
     char ver[32], title[32], preset[48], veh[48];
-    json_escape(s->version[0] ? s->version : "0.4.1", ver, sizeof(ver));
+    json_escape(s->version[0] ? s->version : FFB_VERSION, ver, sizeof(ver));
     json_escape(s->title, title, sizeof(title));
     json_escape(s->preset, preset, sizeof(preset));
     json_escape(s->veh_name[0] ? s->veh_name : "Unknown", veh, sizeof(veh));

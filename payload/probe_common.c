@@ -54,11 +54,14 @@ static void log_write(int to_klog, const char *fmt, va_list ap)
     const int fd = open(g_log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd < 0)
         return;
-    char stamp[16];
+    char stamp[32];
     const uint64_t ms = probe_ms();
     const int sn = snprintf(stamp, sizeof(stamp), "%6llu.%03llu ", (unsigned long long)(ms / 1000),
                             (unsigned long long)(ms % 1000));
-    (void)!write(fd, stamp, (size_t)sn);
+    if (sn > 0) {
+        const size_t slen = (size_t)sn < sizeof(stamp) ? (size_t)sn : sizeof(stamp) - 1;
+        (void)!write(fd, stamp, slen);
+    }
     (void)!write(fd, line, strlen(line));
     /* fsync: if the next call hangs or kills us, the log shows how far we got */
     fsync(fd);
